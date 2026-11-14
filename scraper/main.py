@@ -31,6 +31,14 @@ logging.basicConfig(
 logger = logging.getLogger("scraper")
 
 
+def filter_sources_by_arg(sources: list, sources_arg: str) -> list:
+    """--sources CLI argümanına göre aktif kaynakları orijinal sırasını koruyarak filtreler."""
+    if not sources_arg or not sources_arg.strip():
+        return sources
+    selected = {s.strip().lower() for s in sources_arg.split(",") if s.strip()}
+    return [source for source in sources if source.name.lower() in selected]
+
+
 def run_cycle(cfg: dict, sources: list, producer: RedisProducer) -> tuple[int, int]:
     """Tek bir tarama döngüsü yürütür ve (yayınlanan, atlanan) sayılarını döner."""
     total_published = 0
@@ -94,6 +102,12 @@ def main() -> None:
         action="store_true",
         help="Sonsuz döngü yerine tek bir tarama döngüsü çalıştırıp çıkar (batch modu)",
     )
+    parser.add_argument(
+        "--sources",
+        type=str,
+        default="",
+        help="Virgülle ayrılmış çalıştırılacak kaynak isimleri, örn: ats,eurocontrol,arbeitnow",
+    )
     args = parser.parse_args()
 
     load_dotenv()
@@ -149,6 +163,10 @@ def main() -> None:
     if cfg["sources"].get("jobspy", {}).get("enabled", False):
         sources.append(JobSpySource(cfg["sources"]["jobspy"]))
         logger.info("jobspy source enabled (linkedin + indeed)")
+
+    sources = filter_sources_by_arg(sources, args.sources)
+    if args.sources and args.sources.strip() and sources:
+        logger.info("filtered sources: %s", [s.name for s in sources])
 
     if not sources:
         logger.warning("no sources enabled — check config.yaml")

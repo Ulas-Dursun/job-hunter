@@ -73,6 +73,7 @@ def _install_optional_stubs() -> None:
 
 _install_optional_stubs()
 
+from scraper.main import filter_sources_by_arg  # noqa: E402
 from scraper.models.job import Job  # noqa: E402
 from scraper.sources.ats_source import ATSSource, is_allowed_location  # noqa: E402
 from scraper.sources.eurocontrol_source import EurocontrolSource  # noqa: E402
@@ -427,6 +428,30 @@ class TestPhase2BSources(unittest.TestCase):
                 "https://www.kariyer.net/is-ilanlari/yazilim-muhendisi",
                 timeout=12,
             )
+
+    def test_filter_sources_by_arg(self):
+        sources = [
+            types.SimpleNamespace(name="eurocontrol"),
+            types.SimpleNamespace(name="ats"),
+            types.SimpleNamespace(name="arbeitnow"),
+            types.SimpleNamespace(name="jobspy"),
+        ]
+
+        # Boş string verildiğinde tüm kaynaklar orijinal sırasıyla korunur
+        self.assertEqual(
+            [s.name for s in filter_sources_by_arg(sources, "")],
+            ["eurocontrol", "ats", "arbeitnow", "jobspy"],
+        )
+
+        # Virgülle ayrılmış isimler verildiğinde yalnızca eşleşenler orijinal sırasıyla seçilir
+        self.assertEqual(
+            [s.name for s in filter_sources_by_arg(sources, "ats,arbeitnow")],
+            ["ats", "arbeitnow"],
+        )
+        self.assertEqual(
+            [s.name for s in filter_sources_by_arg(sources, " ats , ARBEITNOW ")],
+            ["ats", "arbeitnow"],
+        )
 
 
 if __name__ == "__main__":

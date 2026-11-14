@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,6 +94,7 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 		p.reclaimOrphanedMessages(ctx, id)
 	}
 	lastAutoClaim := time.Now()
+	hasPending := true
 
 	for {
 		select {
@@ -103,7 +105,7 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 				p.reclaimOrphanedMessages(ctx, id)
 				lastAutoClaim = time.Now()
 			}
-			p.processNext(ctx, id)
+			p.processNext(ctx, id, &hasPending)
 		}
 	}
 }
@@ -170,29 +172,42 @@ func (p *Pool) processWithLock(ctx context.Context, msg redis.XMessage, workerID
 	return true
 }
 
-func (p *Pool) processNext(ctx context.Context, workerID int) {
+func (p *Pool) processNext(ctx context.Context, workerID int, hasPending *bool) {
 	consumerName := p.consumerNameFor(workerID)
+	var streams []redis.XStream
+	var err error
 
-	// 1. Önce bekleyen (pending) mesajları kontrol et (ID: "0")
-	streams, err := p.client.XReadGroup(ctx, &redis.XReadGroupArgs{
-		Group:    p.cfg.ConsumerGroup,
-		Consumer: consumerName,
-		Streams:  []string{p.cfg.StreamFiltered, "0"},
-		Count:    1,
-	}).Result()
+	// 1. Yalnızca pending mesaj olma ihtimali varken bekleyen (pending) mesajları kontrol et (ID: "0")
+	if hasPending != nil && *hasPending {
+		streams, err = p.client.XReadGroup(ctx, &redis.XReadGroupArgs{
+			Group:    p.cfg.ConsumerGroup,
+			Consumer: consumerName,
+			Streams:  []string{p.cfg.StreamFiltered, "0"},
+			Count:    1,
+		}).Result()
 
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if !errors.Is(err, redis.Nil) {
+				*hasPending = true
+				if isTimeoutError(err) {
+					slog.Warn("worker xreadgroup pending transient error", "worker_id", workerID, "error", err)
+				} else {
+					slog.Error("worker xreadgroup pending error", "worker_id", workerID, "error", err)
+				}
+				sleepWithContext(ctx, 1*time.Second)
+				return
+			}
 		}
-		if !errors.Is(err, redis.Nil) {
-			slog.Error("worker xreadgroup pending error", "worker_id", workerID, "error", err)
-			sleepWithContext(ctx, 1*time.Second)
-			return
+
+		if len(streams) == 0 || len(streams[0].Messages) == 0 {
+			*hasPending = false
 		}
 	}
 
-	// Eğer pending mesaj yoksa veya boşsa, yeni mesajları bekle (ID: ">", Block: 2s)
+	// 2. Eğer pending mesaj yoksa veya boşsa, yeni mesajları bekle (ID: ">", Block: 2s)
 	if len(streams) == 0 || len(streams[0].Messages) == 0 {
 		streams, err = p.client.XReadGroup(ctx, &redis.XReadGroupArgs{
 			Group:    p.cfg.ConsumerGroup,
@@ -201,15 +216,22 @@ func (p *Pool) processNext(ctx context.Context, workerID int) {
 			Count:    1,
 			Block:    2 * time.Second,
 		}).Result()
-	}
 
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, redis.Nil) {
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, redis.Nil) {
+				return
+			}
+			if hasPending != nil {
+				*hasPending = true
+			}
+			if isTimeoutError(err) {
+				slog.Warn("worker xreadgroup transient error", "worker_id", workerID, "error", err)
+			} else {
+				slog.Error("worker xreadgroup error", "worker_id", workerID, "error", err)
+			}
+			sleepWithContext(ctx, 1*time.Second)
 			return
 		}
-		slog.Error("worker xreadgroup error", "worker_id", workerID, "error", err)
-		sleepWithContext(ctx, 1*time.Second)
-		return
 	}
 
 	skippedInFlight := false
@@ -223,6 +245,14 @@ func (p *Pool) processNext(ctx context.Context, workerID int) {
 	if skippedInFlight {
 		sleepWithContext(ctx, 500*time.Millisecond)
 	}
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "timeout")
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) {

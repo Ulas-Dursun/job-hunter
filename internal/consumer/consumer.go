@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -16,10 +17,11 @@ import (
 // Consumer, jobs:raw stream'ini okur, cheap filter uygular,
 // geçen ilanları jobs:filtered stream'ine yazar.
 type Consumer struct {
-	client  *redis.Client
-	filter  *filter.CheapFilter
-	metrics *metrics.Metrics
-	cfg     *config.RedisConfig
+	client     *redis.Client
+	filter     *filter.CheapFilter
+	metrics    *metrics.Metrics
+	cfg        *config.RedisConfig
+	hasPending bool
 }
 
 func New(
@@ -29,10 +31,11 @@ func New(
 	cfg *config.RedisConfig,
 ) *Consumer {
 	return &Consumer{
-		client:  client,
-		filter:  f,
-		metrics: m,
-		cfg:     cfg,
+		client:     client,
+		filter:     f,
+		metrics:    m,
+		cfg:        cfg,
+		hasPending: true,
 	}
 }
 
@@ -60,26 +63,40 @@ func (c *Consumer) Run(ctx context.Context) {
 // Önce çökme/yeniden başlatma sonrası bekleyen (pending) mesajları kurtarır,
 // ardından yeni mesajları bekler.
 func (c *Consumer) processBatch(ctx context.Context) {
-	// 1. Önce bekleyen (pending) mesajları kontrol et (ID: "0")
-	streams, err := c.client.XReadGroup(ctx, &redis.XReadGroupArgs{
-		Group:    c.cfg.ConsumerGroup,
-		Consumer: c.cfg.ConsumerName,
-		Streams:  []string{c.cfg.StreamRaw, "0"},
-		Count:    10,
-	}).Result()
+	var streams []redis.XStream
+	var err error
 
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return
+	// 1. Yalnızca pending mesaj olma ihtimali varken bekleyen (pending) mesajları kontrol et (ID: "0")
+	if c.hasPending {
+		streams, err = c.client.XReadGroup(ctx, &redis.XReadGroupArgs{
+			Group:    c.cfg.ConsumerGroup,
+			Consumer: c.cfg.ConsumerName,
+			Streams:  []string{c.cfg.StreamRaw, "0"},
+			Count:    10,
+		}).Result()
+
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if !errors.Is(err, redis.Nil) {
+				c.hasPending = true
+				if isTimeoutError(err) {
+					slog.Warn("xreadgroup pending transient error", "error", err)
+				} else {
+					slog.Error("xreadgroup pending error", "error", err)
+				}
+				c.sleepWithContext(ctx, 1*time.Second)
+				return
+			}
 		}
-		if !errors.Is(err, redis.Nil) {
-			slog.Error("xreadgroup pending error", "error", err)
-			c.sleepWithContext(ctx, 1*time.Second)
-			return
+
+		if len(streams) == 0 || len(streams[0].Messages) == 0 {
+			c.hasPending = false
 		}
 	}
 
-	// Eğer pending mesaj yoksa veya boşsa, yeni mesajları bekle (ID: ">", Block: 2s)
+	// 2. Eğer pending mesaj yoksa veya boşsa, yeni mesajları bekle (ID: ">", Block: 2s)
 	if len(streams) == 0 || len(streams[0].Messages) == 0 {
 		streams, err = c.client.XReadGroup(ctx, &redis.XReadGroupArgs{
 			Group:    c.cfg.ConsumerGroup,
@@ -88,20 +105,25 @@ func (c *Consumer) processBatch(ctx context.Context) {
 			Count:    10,
 			Block:    2 * time.Second,
 		}).Result()
-	}
 
-	if err != nil {
-		// Context iptal edildi — normal shutdown
-		if errors.Is(err, context.Canceled) {
+		if err != nil {
+			// Context iptal edildi — normal shutdown
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			// Mesaj yok (timeout) — normal durum
+			if errors.Is(err, redis.Nil) {
+				return
+			}
+			c.hasPending = true
+			if isTimeoutError(err) {
+				slog.Warn("xreadgroup transient error", "error", err)
+			} else {
+				slog.Error("xreadgroup error", "error", err)
+			}
+			c.sleepWithContext(ctx, 1*time.Second)
 			return
 		}
-		// Mesaj yok (timeout) — normal durum
-		if errors.Is(err, redis.Nil) {
-			return
-		}
-		slog.Error("xreadgroup error", "error", err)
-		c.sleepWithContext(ctx, 1*time.Second)
-		return
 	}
 
 	for _, stream := range streams {
@@ -109,6 +131,14 @@ func (c *Consumer) processBatch(ctx context.Context) {
 			c.processMessage(ctx, msg)
 		}
 	}
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "timeout")
 }
 
 // processMessage, tek bir Redis stream mesajını işler.

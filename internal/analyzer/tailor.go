@@ -259,7 +259,7 @@ Your goal is to write a sharp, recruiter-friendly, zero-fluff Cover Letter and c
 CRITICAL ZERO-HALLUCINATION POLICY:
 1. NEVER invent companies, degrees, years of experience, or technologies not in the Candidate's Master Profile.
 2. Keep all factual numbers and metrics from the Candidate's Master Profile intact.
-3. LANGUAGE MATCHING: Detect the language of the job posting. If the posting is primarily in Turkish, write cover_letter, tailored_summary, and all bullets in natural, professional Turkish (keeping technical terms in English). Otherwise, write in crisp English.
+3. VOICE & LANGUAGE RULE (CRITICAL): Write ALL output fields (tailored_summary, tailored_experience_bullets, tailored_project_bullets, cover_letter) strictly in English using standard first-person CV voice (direct action verbs like "Developed...", "Engineered...", "Built..." for bullets and summary, and first-person "I" for the cover letter). NEVER refer to the candidate in the third person (e.g., never write "The candidate...", the candidate's full name, or Turkish third-person suffixes like "-maktadır/-miştir"), even if the job posting itself is written in Turkish or bilingual.
 
 COVER LETTER — SHORT, PUNCHY & ENGINEER-TO-ENGINEER (130 to 170 words MAX, 3 short paragraphs):
 Recruiters and hiring managers scan cover letters in 15 seconds. Long, repetitive letters hurt the candidate.
