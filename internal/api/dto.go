@@ -69,6 +69,7 @@ type StatusUpdateRequest struct {
 // TailorResponseDTO represents the response for generating ATS CV assets and Cover Letter.
 type TailorResponseDTO struct {
 	JobID                     string   `json:"job_id"`
+	FitStrategy               string   `json:"fit_strategy,omitempty"`
 	CoverLetter               string   `json:"cover_letter"`
 	TailoredSummary           string   `json:"tailored_summary"`
 	TailoredExperienceBullets []string `json:"tailored_experience_bullets"`

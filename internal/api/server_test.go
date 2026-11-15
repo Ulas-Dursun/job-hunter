@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ulasdursun/job-hunter/internal/analyzer"
 )
 
 func TestGuard(t *testing.T) {
@@ -131,5 +133,70 @@ func TestColdOutreachRoute_InvalidIDAndLock(t *testing.T) {
 	defer release()
 	if _, ok2 := h.acquire("outreach:" + id); ok2 {
 		t.Fatalf("expected concurrent acquire for same outreach job to fail")
+	}
+}
+
+func TestTailorResponseDTO_FitStrategyAndLegacyCacheRoundTrip(t *testing.T) {
+	// 1. Yeni TailoredAssets -> SaveTailoredAssets (JSONB) -> GetTailoredAssets (TailorResponseDTO) round-trip
+	assets := analyzer.TailoredAssets{
+		FitStrategy:               "Align Go and Redis Streams; highlight worker pool project and exclude Kubernetes.",
+		CoverLetter:               "I built concurrent Go services.",
+		TailoredSummary:           "Backend engineer experienced in Go and PostgreSQL.",
+		TailoredExperienceBullets: []string{"Developed Go APIs."},
+		TailoredProjectBullets:    []string{"Engineered Redis worker pool."},
+		SkillsHighlight:           []string{"Go", "PostgreSQL"},
+		ATSKeywords:               []string{"Go", "Kubernetes (gap — do not claim on CV)"},
+	}
+	rawSaved, err := json.Marshal(assets)
+	if err != nil {
+		t.Fatalf("marshal TailoredAssets failed: %v", err)
+	}
+
+	var cachedNew TailorResponseDTO
+	if err := json.Unmarshal(rawSaved, &cachedNew); err != nil {
+		t.Fatalf("unmarshal new TailoredAssets into TailorResponseDTO failed: %v", err)
+	}
+	cachedNew.JobID = "123e4567-e89b-12d3-a456-426614174000"
+	cachedNew.Cached = true
+	if cachedNew.FitStrategy != assets.FitStrategy {
+		t.Fatalf("expected FitStrategy %q, got %q", assets.FitStrategy, cachedNew.FitStrategy)
+	}
+
+	newRespBytes, err := json.Marshal(cachedNew)
+	if err != nil {
+		t.Fatalf("marshal new TailorResponseDTO failed: %v", err)
+	}
+	if !strings.Contains(string(newRespBytes), `"fit_strategy":`) {
+		t.Errorf("expected fit_strategy in serialized new TailorResponseDTO, got: %s", string(newRespBytes))
+	}
+
+	// 2. Eski DB cache kaydı (fit_strategy yok) -> GetTailoredAssets geriye dönük uyumluluk
+	legacyRawCV := `{
+		"cover_letter": "Legacy cover letter.",
+		"tailored_summary": "Legacy summary.",
+		"tailored_experience_bullets": ["Legacy exp bullet"],
+		"tailored_project_bullets": ["Legacy proj bullet"],
+		"skills_highlight": ["Go"],
+		"ats_keywords": ["Go"]
+	}`
+	var cachedLegacy TailorResponseDTO
+	if err := json.Unmarshal([]byte(legacyRawCV), &cachedLegacy); err != nil {
+		t.Fatalf("unmarshal legacy tailored_cv failed: %v", err)
+	}
+	cachedLegacy.JobID = "123e4567-e89b-12d3-a456-426614174000"
+	cachedLegacy.Cached = true
+	if cachedLegacy.FitStrategy != "" {
+		t.Errorf("expected empty FitStrategy for legacy cache, got %q", cachedLegacy.FitStrategy)
+	}
+	if cachedLegacy.TailoredSummary != "Legacy summary." {
+		t.Errorf("expected legacy summary preserved, got %q", cachedLegacy.TailoredSummary)
+	}
+
+	legacyRespBytes, err := json.Marshal(cachedLegacy)
+	if err != nil {
+		t.Fatalf("marshal legacy TailorResponseDTO failed: %v", err)
+	}
+	if strings.Contains(string(legacyRespBytes), `"fit_strategy"`) {
+		t.Errorf("expected fit_strategy to be omitted when empty (omitempty) for legacy cache, got: %s", string(legacyRespBytes))
 	}
 }

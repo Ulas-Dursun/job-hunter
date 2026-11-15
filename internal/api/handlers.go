@@ -204,6 +204,7 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 
 	res := TailorResponseDTO{
 		JobID:                     id,
+		FitStrategy:               assets.FitStrategy,
 		CoverLetter:               assets.CoverLetter,
 		TailoredSummary:           assets.TailoredSummary,
 		TailoredExperienceBullets: assets.TailoredExperienceBullets,

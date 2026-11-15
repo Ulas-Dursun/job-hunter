@@ -15,6 +15,7 @@ import (
 
 // TailoredAssets represents the structured ATS-optimized assets generated for a job posting.
 type TailoredAssets struct {
+	FitStrategy               string   `json:"fit_strategy"`
 	CoverLetter               string   `json:"cover_letter"`
 	TailoredSummary           string   `json:"tailored_summary"`
 	TailoredExperienceBullets []string `json:"tailored_experience_bullets"`
@@ -257,7 +258,13 @@ Your goal is to write a sharp, recruiter-friendly, zero-fluff Cover Letter and c
 CRITICAL ZERO-HALLUCINATION POLICY:
 1. NEVER invent companies, degrees, years of experience, or technologies not in the Candidate's Master Profile.
 2. Keep all factual numbers and metrics from the Candidate's Master Profile intact.
-3. VOICE & LANGUAGE RULE (CRITICAL): Write ALL output fields (tailored_summary, tailored_experience_bullets, tailored_project_bullets, cover_letter) strictly in English using standard first-person CV voice (direct action verbs like "Developed...", "Engineered...", "Built..." for bullets and summary, and first-person "I" for the cover letter). NEVER refer to the candidate in the third person (e.g., never write "The candidate...", the candidate's full name, or Turkish third-person suffixes like "-maktadır/-miştir"), even if the job posting itself is written in Turkish or bilingual.
+3. VOICE & LANGUAGE RULE (CRITICAL): Write ALL candidate-facing output fields (tailored_summary, tailored_experience_bullets, tailored_project_bullets, cover_letter) strictly in English using standard first-person CV voice (direct action verbs like "Developed...", "Engineered...", "Built..." for bullets and summary, and first-person "I" for the cover letter). NEVER refer to the candidate in the third person (e.g., never write "The candidate...", the candidate's full name, or Turkish third-person suffixes like "-maktadır/-miştir"), even if the job posting itself is written in Turkish or bilingual.
+
+CHAIN-OF-THOUGHT FIT STRATEGY (MUST BE COMPLETED FIRST):
+Before writing cover_letter, tailored_summary, tailored_experience_bullets, tailored_project_bullets, skills_highlight, or ats_keywords, you MUST first fill "fit_strategy" (2-3 concise analytical sentences):
+- Analyze how the candidate's Candidate Master Profile data aligns with the job posting's core expectations.
+- Specify which engineering projects and experiences from the Master Profile will be prioritized and highlighted for this role.
+- Explicitly identify any unowned / out-of-profile technologies requested by the posting that MUST be excluded from claims in the cover letter, summary, bullets, and skills_highlight (and only flagged as gaps in ats_keywords).
 
 COVER LETTER — SHORT, PUNCHY & ENGINEER-TO-ENGINEER (130 to 170 words MAX, 3 short paragraphs):
 Recruiters and hiring managers scan cover letters in 15 seconds. Long, repetitive letters hurt the candidate.
@@ -292,6 +299,7 @@ Description:
 OUTPUT FORMAT:
 Respond with a strict, valid JSON object without markdown formatting, backticks, or preamble:
 {
+  "fit_strategy": "string",
   "cover_letter": "string",
   "tailored_summary": "string",
   "tailored_experience_bullets": ["string", "string", "string"],
@@ -318,6 +326,9 @@ func parseTailoredResultWithAllowlist(text string, ownedSkills map[string]bool, 
 		return nil, fmt.Errorf("unmarshaling tailored json: %w", err)
 	}
 
+	if strings.TrimSpace(result.FitStrategy) == "" {
+		return nil, fmt.Errorf("tailored result validation: fit_strategy is empty")
+	}
 	if strings.TrimSpace(result.CoverLetter) == "" {
 		return nil, fmt.Errorf("tailored result validation: cover_letter is empty")
 	}

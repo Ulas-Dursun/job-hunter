@@ -10,6 +10,7 @@ import (
 
 func TestParseTailoredResult(t *testing.T) {
 	rawJSON := `{
+		"fit_strategy": "Strong Go and distributed systems alignment; prioritize worker pool project and exclude unowned tools.",
 		"cover_letter": "Dear Hiring Team at Unit8, I am reaching out...",
 		"tailored_summary": "Software Engineer specialized in Go, Python, and distributed systems...",
 		"tailored_experience_bullets": [
@@ -27,6 +28,9 @@ func TestParseTailoredResult(t *testing.T) {
 		t.Fatalf("unexpected error parsing json: %v", err)
 	}
 
+	if res.FitStrategy == "" {
+		t.Errorf("expected non-empty fit_strategy")
+	}
 	if res.CoverLetter == "" {
 		t.Errorf("expected non-empty cover letter")
 	}
@@ -39,7 +43,7 @@ func TestParseTailoredResult(t *testing.T) {
 }
 
 func TestParseTailoredResult_NormalizesNilSlices(t *testing.T) {
-	rawJSON := `{"cover_letter": "Hello", "tailored_summary": "Summary"}`
+	rawJSON := `{"fit_strategy": "Align Go backend skills.", "cover_letter": "Hello", "tailored_summary": "Summary"}`
 	res, err := parseTailoredResult(rawJSON)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -117,6 +121,7 @@ func TestBuildPrompt_TruncatesLongDescription(t *testing.T) {
 
 func TestSanitizeTailoredAssets_FiltersUnownedTech(t *testing.T) {
 	rawJSON := `{
+		"fit_strategy": "Highlight Go and PostgreSQL; exclude Kubernetes and C# from CV claims.",
 		"cover_letter": "Short letter",
 		"tailored_summary": "Summary",
 		"tailored_experience_bullets": ["Bullet 1"],
@@ -185,6 +190,7 @@ func TestPromptBuilder_ChainOfThoughtOrderAndBonus(t *testing.T) {
 
 func TestSanitizeTailoredAssets_UnownedTechInFreeTextGeneratesWarnings(t *testing.T) {
 	rawJSON := `{
+		"fit_strategy": "Highlight Go backend experience.",
 		"cover_letter": "I have extensive production experience with Kubernetes and Terraform clusters.",
 		"tailored_summary": "Expert in SAP and Apache Spark data pipelines.",
 		"tailored_experience_bullets": ["Led Kubernetes migrations across AWS infrastructure."],
@@ -430,6 +436,7 @@ func TestParseResult_BreakdownMismatchDoesNotOverrideMatchScore(t *testing.T) {
 
 func TestParseTailoredResult_RejectsEmptyCoverLetterOrSummary(t *testing.T) {
 	emptyCoverJSON := `{
+		"fit_strategy": "Valid strategy",
 		"cover_letter": "   ",
 		"tailored_summary": "Valid summary",
 		"skills_highlight": ["Go"]
@@ -439,6 +446,7 @@ func TestParseTailoredResult_RejectsEmptyCoverLetterOrSummary(t *testing.T) {
 	}
 
 	emptySummaryJSON := `{
+		"fit_strategy": "Valid strategy",
 		"cover_letter": "Valid cover letter",
 		"tailored_summary": "",
 		"skills_highlight": ["Go"]
@@ -469,6 +477,7 @@ func TestSanitizeTailoredAssets_AllowlistCatchesLeaks(t *testing.T) {
 	}
 
 	rawJSON := `{
+		"fit_strategy": "Focus on Go, PostgreSQL, and Docker; exclude unowned cloud tools.",
 		"cover_letter": "Concise cover letter.",
 		"tailored_summary": "Backend engineer experienced in Go and PostgreSQL.",
 		"tailored_experience_bullets": ["Built Go services at Example Aerospace."],
@@ -541,5 +550,86 @@ func TestBuildMasterProfile_SeparatesNonEngineeringExperienceAndInterviewPrompt(
 		if !strings.Contains(interviewPrompt, needle) {
 			t.Errorf("expected %q in interview prompt", needle)
 		}
+	}
+}
+
+func TestBuildPrompt_ChainOfThoughtFitStrategyOrder(t *testing.T) {
+	svc := NewTailorService(nil)
+	prompt := svc.buildPrompt("Backend Engineer", "Adyen", "Amsterdam", "Go, PostgreSQL, Kubernetes")
+
+	schemaIdx := strings.Index(prompt, "OUTPUT FORMAT:")
+	if schemaIdx == -1 {
+		t.Fatalf("missing OUTPUT FORMAT section in tailor prompt")
+	}
+	schema := prompt[schemaIdx:]
+
+	idxFit := strings.Index(schema, `"fit_strategy":`)
+	idxCover := strings.Index(schema, `"cover_letter":`)
+	idxSummary := strings.Index(schema, `"tailored_summary":`)
+	idxExp := strings.Index(schema, `"tailored_experience_bullets":`)
+	idxProj := strings.Index(schema, `"tailored_project_bullets":`)
+	idxSkills := strings.Index(schema, `"skills_highlight":`)
+	idxATS := strings.Index(schema, `"ats_keywords":`)
+
+	if idxFit == -1 || idxCover == -1 || idxSummary == -1 || idxExp == -1 || idxProj == -1 || idxSkills == -1 || idxATS == -1 {
+		t.Fatalf("missing expected JSON keys in tailor prompt schema")
+	}
+	if !(idxFit < idxCover && idxCover < idxSummary && idxSummary < idxExp && idxExp < idxProj && idxProj < idxSkills && idxSkills < idxATS) {
+		t.Errorf("expected CoT JSON field order (fit_strategy first), got indices: fit=%d cover=%d summary=%d exp=%d proj=%d skills=%d ats=%d",
+			idxFit, idxCover, idxSummary, idxExp, idxProj, idxSkills, idxATS)
+	}
+	if !strings.Contains(prompt, "CHAIN-OF-THOUGHT FIT STRATEGY") {
+		t.Errorf("expected CHAIN-OF-THOUGHT FIT STRATEGY instruction in tailor prompt")
+	}
+}
+
+func TestParseTailoredResult_RejectsEmptyFitStrategy(t *testing.T) {
+	missingFitJSON := `{
+		"cover_letter": "Valid cover letter",
+		"tailored_summary": "Valid summary",
+		"skills_highlight": ["Go"]
+	}`
+	if _, err := parseTailoredResult(missingFitJSON); err == nil {
+		t.Errorf("expected error when fit_strategy is missing, got nil")
+	}
+
+	whitespaceFitJSON := `{
+		"fit_strategy": "   ",
+		"cover_letter": "Valid cover letter",
+		"tailored_summary": "Valid summary",
+		"skills_highlight": ["Go"]
+	}`
+	if _, err := parseTailoredResultWithAllowlist(whitespaceFitJSON, map[string]bool{"go": true}); err == nil {
+		t.Errorf("expected error when fit_strategy is whitespace, got nil")
+	}
+}
+
+func TestSanitizeTailoredAssets_FitStrategyUnownedTechDoesNotWarn(t *testing.T) {
+	cfg := &config.CandidateConfig{
+		Name: "Test Candidate",
+		Skills: config.SkillsConfig{
+			Languages: []string{"Go"},
+			Databases: []string{"PostgreSQL"},
+		},
+	}
+	svc := NewTailorService(nil, cfg)
+
+	rawJSON := `{
+		"fit_strategy": "Candidate aligns on Go and PostgreSQL; Kubernetes and Terraform are unowned and excluded from CV claims.",
+		"cover_letter": "I built backend services in Go and PostgreSQL.",
+		"tailored_summary": "Backend engineer focused on Go and PostgreSQL.",
+		"tailored_experience_bullets": ["Developed Go APIs backed by PostgreSQL."],
+		"tailored_project_bullets": ["Engineered concurrent Go worker pool."],
+		"skills_highlight": ["Go", "PostgreSQL", "Rust"],
+		"ats_keywords": ["Go", "Kubernetes"]
+	}`
+
+	res, err := parseTailoredResultWithAllowlist(rawJSON, svc.ownedSkills, svc.unownedTech...)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// fit_strategy'deki Kubernetes/Terraform uyarısı olmamalı; yalnızca allowlist dışı Rust için warning olmalı
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "Rust") {
+		t.Errorf("expected exactly 1 allowlist warning for Rust (not from fit_strategy), got: %v", res.Warnings)
 	}
 }

@@ -916,7 +916,7 @@ func TestTailorAndInterview_RetryNextEndpointOnMalformedJSON(t *testing.T) {
 				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"broken json"}}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"cover_letter\":\"I built Go services.\",\"tailored_summary\":\"Backend engineer.\",\"tailored_experience_bullets\":[\"Built API\"],\"tailored_project_bullets\":[\"Built queue\"],\"skills_highlight\":[\"Go\"],\"ats_keywords\":[\"Go\"]}"}}]}`))
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"fit_strategy\":\"Strong Go backend match.\",\"cover_letter\":\"I built Go services.\",\"tailored_summary\":\"Backend engineer.\",\"tailored_experience_bullets\":[\"Built API\"],\"tailored_project_bullets\":[\"Built queue\"],\"skills_highlight\":[\"Go\"],\"ats_keywords\":[\"Go\"]}"}}]}`))
 		}))
 		defer srv.Close()
 
