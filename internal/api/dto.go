@@ -26,6 +26,7 @@ type JobDTO struct {
 	Status           string     `json:"status"`
 	HasTailored      bool       `json:"has_tailored"`
 	HasInterviewPrep bool       `json:"has_interview_prep"`
+	HasColdOutreach  bool       `json:"has_cold_outreach"`
 	ScrapedAt        time.Time  `json:"scraped_at"`
 }
 
@@ -86,6 +87,20 @@ type InterviewPrepResponseDTO struct {
 	BehavioralQuestions []analyzer.BehavioralSTAR `json:"behavioral_questions"`
 	QuestionsToAsk      []string                  `json:"questions_to_ask"`
 	Cached              bool                      `json:"cached"`
+}
+
+// ColdOutreachResponseDTO represents the response for generating Cold Outreach messages.
+type ColdOutreachResponseDTO struct {
+	JobID            string   `json:"job_id"`
+	TargetPersona    string   `json:"target_persona"`
+	KeyHook          string   `json:"key_hook"`
+	LinkedInNote     string   `json:"linkedin_note"`
+	LinkedInDM       string   `json:"linkedin_dm"`
+	ColdEmailSubject string   `json:"cold_email_subject"`
+	ColdEmailBody    string   `json:"cold_email_body"`
+	FollowUpMessage  string   `json:"follow_up_message"`
+	Warnings         []string `json:"warnings"`
+	Cached           bool     `json:"cached"`
 }
 
 // ErrorResponse is the standard JSON error envelope.

@@ -179,28 +179,40 @@ func (g *GeminiAnalyzer) Analyze(
 	ctx context.Context,
 	title, company, location, description string,
 ) (*ScoreResult, error) {
-	n := g.client.EndpointsCount()
+	prompt := g.builder.Build(title, company, location, description)
+	return generateWithParseRetry(ctx, g.client, prompt, g.maxTok, 0.10, "ai analyzer", parseResult)
+}
+
+func generateWithParseRetry[T any](
+	ctx context.Context,
+	client *LLMClient,
+	prompt string,
+	maxTokens int,
+	temperature float64,
+	opLabel string,
+	parseFn func(string) (*T, error),
+) (*T, error) {
+	n := client.EndpointsCount()
 	if n == 0 {
 		return nil, fmt.Errorf("no AI API keys configured (set GEMINI_API_KEY or GROQ_API_KEY in .env)")
 	}
 
-	prompt := g.builder.Build(title, company, location, description)
 	maxAttempts := min(n, 2)
 	var lastParseErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		rawText, err := g.client.Generate(ctx, prompt, g.maxTok, 0.10)
+		rawText, err := client.Generate(ctx, prompt, maxTokens, temperature)
 		if err != nil {
 			return nil, err
 		}
 
-		res, err := parseResult(rawText)
+		res, err := parseFn(rawText)
 		if err == nil {
 			return res, nil
 		}
 		lastParseErr = err
-		g.client.cursor.Add(1)
+		client.cursor.Add(1)
 		if attempt+1 < maxAttempts {
-			slog.Warn("ai analyzer: bozuk JSON yanıtı alındı, sıradaki istasyonda tekrar deneniyor",
+			slog.Warn(opLabel+": bozuk JSON yanıtı alındı, sıradaki istasyonda tekrar deneniyor",
 				"attempt", attempt+1,
 				"error", err,
 			)
@@ -239,7 +251,7 @@ func parseResult(text string) (*ScoreResult, error) {
 	}
 
 	langBarrier := hasLanguageBarrier(result.RedFlags, result.MissingSkills)
-	stackMismatch := hasPrimaryStackMismatch(result.RedFlags, result.MissingSkills)
+	stackMismatch := hasPrimaryStackMismatch(result.RedFlags, result.MissingSkills, result.Reasoning)
 
 	if b := result.ScoreBreakdown; b != nil {
 		b.TechFit = clampFloat(b.TechFit, 0, 5.0)
@@ -262,7 +274,12 @@ func parseResult(text string) (*ScoreResult, error) {
 			breakdownSum := b.TechFit + b.SeniorityFit + b.DomainFit + b.LocationFit
 			breakdownSum = clampFloat(math.Round(breakdownSum*10)/10, 0.0, 10.0)
 			diff := math.Abs(breakdownSum - result.MatchScore)
-			if diff > 0.5 && !techFitCapped && !langBarrier {
+			bonusDelta := math.Round((result.MatchScore-breakdownSum)*100) / 100
+			validBonus := !langBarrier && !stackMismatch && !techFitCapped &&
+				b.LocationFit > 0.5 && b.SeniorityFit >= 1.7 && b.TechFit >= 3.0 &&
+				bonusDelta > 0 && bonusDelta <= 0.9
+
+			if diff > 0.5 && !techFitCapped && !langBarrier && !validBonus {
 				slog.Warn("ai score_breakdown ile match_score arasında tutarsızlık tespit edildi, breakdown toplamı esas alınıyor",
 					"breakdown_sum", breakdownSum,
 					"original_match_score", result.MatchScore,
@@ -287,7 +304,10 @@ func parseResult(text string) (*ScoreResult, error) {
 				}
 			} else if diff > 0.15 {
 				explicitHardCap := result.MatchScore <= 6.5 && strings.Contains(strings.ToLower(result.Reasoning), "hard cap")
-				if !explicitHardCap {
+				if validBonus {
+					result.MatchScore = clampFloat(result.MatchScore, 0.0, 10.0)
+					result.Action = deriveActionFromScore(result.MatchScore)
+				} else if !explicitHardCap {
 					result.MatchScore = breakdownSum
 					result.Action = deriveActionFromScore(result.MatchScore)
 				}
@@ -376,32 +396,140 @@ func hasLanguageBarrier(redFlags, missingSkills []string) bool {
 	return false
 }
 
-// hasPrimaryStackMismatch, ilanın ana stack'inin C#/.NET olup olmadığını kontrol eder.
-func hasPrimaryStackMismatch(redFlags, missingSkills []string) bool {
+// hasPrimaryStackMismatch, ilanın ana stack'inin adayın sahip olmadığı birincil dillerden/yığınlardan
+// (C#/.NET, PHP, Ruby, Flutter/Dart, Swift/iOS, Kotlin/Android) biri olup olmadığını kontrol eder.
+// "nice to have", "optional", "preferred", "plus", "asset" gibi yan ifadeler false-positive tetiklemez.
+func hasPrimaryStackMismatch(redFlags, missingSkills []string, extraContext ...string) bool {
+	softExceptions := []string{"preferred", "asset", "plus", "nice to have", "nice-to-have", "optional", "bonus"}
+	primarySignals := []string{
+		"primary", "main stack", "core stack", "wrong stack", "stack mismatch", "tech stack",
+		"requires", "required", "mandatory", "must have", "developer", "engineer", "role",
+		"backend", "mobile",
+	}
+	pairedPhrases := []string{
+		"c#/.net", "php/laravel", "php/symfony", "ruby on rails",
+		"flutter/dart", "swift/ios", "kotlin/android",
+	}
+	mismatchStacks := []string{
+		"c#", ".net", "asp.net", "php", "laravel", "symfony",
+		"ruby", "rails", "ruby on rails", "flutter", "dart",
+		"swift", "ios", "kotlin", "android",
+	}
+
+	hasStackToken := func(s string) bool {
+		for _, st := range mismatchStacks {
+			if containsTechToken(s, st) {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, item := range redFlags {
-		lower := strings.ToLower(item)
+		lower := strings.ToLower(strings.TrimSpace(item))
+		if lower == "" || containsAny(lower, softExceptions) {
+			continue
+		}
 		if strings.Contains(lower, "requires c#") ||
 			strings.Contains(lower, "c#/.net stack") ||
-			strings.Contains(lower, ".net stack") {
+			strings.Contains(lower, ".net stack") ||
+			containsAny(lower, pairedPhrases) {
+			return true
+		}
+		if hasStackToken(lower) && (containsAny(lower, primarySignals) || containsTechToken(lower, "stack")) {
 			return true
 		}
 	}
 
-	hasCSharp := false
-	hasDotNet := false
+	var hasCSharp, hasDotNet bool
+	var hasPHP, hasPHPFw bool
+	var hasRuby, hasRails bool
+	var hasFlutter, hasDart bool
+	var hasSwift, hasIOS bool
+	var hasKotlin, hasAndroid bool
+
 	for _, item := range missingSkills {
-		lower := strings.ToLower(item)
-		if strings.Contains(lower, "c#/.net") {
+		lower := strings.ToLower(strings.TrimSpace(item))
+		if lower == "" || containsAny(lower, softExceptions) {
+			continue
+		}
+		if containsAny(lower, pairedPhrases) {
 			return true
 		}
+		if hasStackToken(lower) && (containsAny(lower, primarySignals) || containsTechToken(lower, "stack")) {
+			return true
+		}
+
 		if strings.Contains(lower, "c#") {
 			hasCSharp = true
 		}
 		if strings.Contains(lower, ".net") {
 			hasDotNet = true
 		}
+		if containsTechToken(lower, "php") {
+			hasPHP = true
+		}
+		if containsTechToken(lower, "laravel") || containsTechToken(lower, "symfony") {
+			hasPHPFw = true
+		}
+		if containsTechToken(lower, "ruby") {
+			hasRuby = true
+		}
+		if containsTechToken(lower, "rails") || strings.Contains(lower, "ruby on rails") {
+			hasRails = true
+		}
+		if containsTechToken(lower, "flutter") {
+			hasFlutter = true
+		}
+		if containsTechToken(lower, "dart") {
+			hasDart = true
+		}
+		if containsTechToken(lower, "swift") {
+			hasSwift = true
+		}
+		if containsTechToken(lower, "ios") {
+			hasIOS = true
+		}
+		if containsTechToken(lower, "kotlin") {
+			hasKotlin = true
+		}
+		if containsTechToken(lower, "android") {
+			hasAndroid = true
+		}
 	}
-	return hasCSharp && hasDotNet
+
+	if (hasCSharp && hasDotNet) ||
+		(hasPHP && hasPHPFw) ||
+		(hasRuby && hasRails) ||
+		hasFlutter || (hasFlutter && hasDart) ||
+		(hasSwift && hasIOS) ||
+		(hasKotlin && hasAndroid) {
+		return true
+	}
+
+	if len(extraContext) > 0 {
+		ctxLower := strings.ToLower(strings.Join(extraContext, " "))
+		if !containsAny(ctxLower, softExceptions) && containsAny(ctxLower, primarySignals) {
+			singleChecks := []struct {
+				flagged bool
+				token   string
+			}{
+				{hasCSharp || hasDotNet, "c#"},
+				{hasDotNet, ".net"},
+				{hasPHP, "php"},
+				{hasRuby, "ruby"},
+				{hasSwift, "swift"},
+				{hasKotlin, "kotlin"},
+			}
+			for _, sc := range singleChecks {
+				if sc.flagged && containsTechToken(ctxLower, sc.token) {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
 }
 
 func parseScoreResponse(text string) (*ScoreResult, error) {

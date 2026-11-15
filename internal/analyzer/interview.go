@@ -35,11 +35,7 @@ func (s *TailorService) GenerateInterviewPrep(
 	title, company, location, description string,
 ) (*InterviewPrepAssets, error) {
 	prompt := s.buildInterviewPrompt(title, company, location, description)
-	rawText, err := s.client.Generate(ctx, prompt, 3500, 0.25)
-	if err != nil {
-		return nil, err
-	}
-	return parseInterviewResult(rawText)
+	return generateWithParseRetry(ctx, s.client, prompt, 3500, 0.25, "interview prep", parseInterviewResult)
 }
 
 func (s *TailorService) buildInterviewPrompt(title, company, location, description string) string {
@@ -65,10 +61,7 @@ REQUIREMENTS:
 4. questions_to_ask (EXACTLY 2 items):
    - 2 sharp engineering questions (in English, with a 1-line Turkish note on why it works) for the end of the interview.
 
-BELGIUM / EU HIRING & PRACTICAL REALITY STRATEGY:
-- Availability & Sponsorship: When relevant to location, role focus, or behavioral/reverse-interview framing, prepare the candidate to clearly state the candidate's stated availability date and work authorization/sponsorship context in the Candidate Profile without overpromising permit exemption.
-- Multilingual Environment: Frame strong English technical communication as the primary working language in international engineering teams, while demonstrating openness to collaborating in multilingual (FR/NL/EU) environments.
-- Gap-Bridging for Missing Tools: Never claim production experience with unowned tools from the posting; instead, include concrete gap-bridging angles in answer strategies showing how the candidate's verified fundamentals map to ramping up on missing tools.
+%s
 
 CANDIDATE MASTER PROFILE:
 %s
@@ -98,7 +91,39 @@ Respond with a strict, valid JSON object without markdown formatting, backticks,
     }
   ],
   "questions_to_ask": ["string", "string"]
-}`, company, s.candidateName, title, location, company, company, s.masterProfile, title, company, location, desc)
+}`, company, s.candidateName, title, location, company, company, buildInterviewLocationStrategy(s.masterProfile), s.masterProfile, title, company, location, desc)
+}
+
+func extractCandidateLocation(masterProfile string) string {
+	for _, line := range strings.Split(masterProfile, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "LOCATION & MOBILITY:"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "LOCATION & MOBILITY:"))
+			if idx := strings.Index(rest, "("); idx > 0 {
+				return strings.TrimSpace(rest[:idx])
+			}
+			return rest
+		case strings.HasPrefix(trimmed, "LOCATION:"):
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, "LOCATION:"))
+		}
+	}
+	return ""
+}
+
+func buildInterviewLocationStrategy(masterProfile string) string {
+	candidateLocation := extractCandidateLocation(masterProfile)
+	if isEUOrBrusselsBase(candidateLocation) {
+		return `BELGIUM / EU HIRING & PRACTICAL REALITY STRATEGY:
+- Availability & Sponsorship: When relevant to location, role focus, or behavioral/reverse-interview framing, prepare the candidate to clearly state the candidate's stated availability date and work authorization/sponsorship context in the Candidate Profile without overpromising permit exemption.
+- Multilingual Environment: Frame strong English technical communication as the primary working language in international engineering teams, while demonstrating openness to collaborating in multilingual (FR/NL/EU) environments.
+- Gap-Bridging for Missing Tools: Never claim production experience with unowned tools from the posting; instead, include concrete gap-bridging angles in answer strategies showing how the candidate's verified fundamentals map to ramping up on missing tools.`
+	}
+
+	return fmt.Sprintf(`%s / TARGET MARKET HIRING & PRACTICAL REALITY STRATEGY:
+- Availability & Sponsorship: When relevant to location, role focus, or behavioral/reverse-interview framing, prepare the candidate to clearly state the candidate's stated availability date and work authorization/sponsorship context in the Candidate Profile without overpromising permit exemption.
+- Multilingual Environment: Frame strong English technical communication as the primary working language in international engineering teams, while demonstrating openness to collaborating in local/multilingual environments relevant to %s or the role's location.
+- Gap-Bridging for Missing Tools: Never claim production experience with unowned tools from the posting; instead, include concrete gap-bridging angles in answer strategies showing how the candidate's verified fundamentals map to ramping up on missing tools.`, strings.ToUpper(candidateLocation), candidateLocation)
 }
 
 func parseInterviewResult(text string) (*InterviewPrepAssets, error) {
@@ -125,6 +150,9 @@ func parseInterviewResult(text string) (*InterviewPrepAssets, error) {
 	}
 
 	// Semantik doğrulama: Modelin geçerli, dolu ve asgari sayıda soru üretip üretmediği kontrol edilir.
+	if strings.TrimSpace(result.RoleFocusSummary) == "" {
+		return nil, fmt.Errorf("interview prep validation: role_focus_summary is empty")
+	}
 	if len(result.TechnicalQuestions) < 3 {
 		return nil, fmt.Errorf("interview prep validation: insufficient technical questions generated (got %d, minimum 3 required)", len(result.TechnicalQuestions))
 	}

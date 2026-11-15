@@ -540,3 +540,79 @@ func TestCheapFilter_RemoteLocationFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestCheapFilter_RejectsNoiseRolesWithoutFalsePositives(t *testing.T) {
+	f := filter.NewCheapFilter(nil)
+
+	shouldReject := []string{
+		"iOS Engineer",
+		"Android Engineer",
+		"Flutter Developer",
+		"React Native Engineer",
+		"Mobile Developer",
+		"Mobile Engineer",
+		"Electrical Engineer (Launcher/Electronic Warfare)",
+		"AIT Propulsion Engineer",
+		"PIC Layout Engineer",
+		"PCB Design Engineer",
+		"RF Engineer",
+		"Firmware Engineer",
+		"RTOS Software Engineer",
+		"FPGA Engineer",
+		"Verilog Design Engineer",
+		"VHDL Engineer",
+		"ASIC Verification Engineer",
+		"Mechanical Engineer",
+		"Hardware Engineer",
+		"Développeur Fullstack Shopify",
+		"WordPress Developer",
+		"Drupal Developer",
+		"Magento Backend Developer",
+		"Salesforce Developer",
+		"ServiceNow Developer",
+		"SAP ABAP Developer",
+		"SAP/ABAP Consultant",
+		"Junior SAP Engineer",
+		"Manual QA Engineer",
+		"QA Analyst",
+		"Manual Test Engineer",
+		"SDET Engineer",
+		"Quality Assurance Engineer",
+		"AI Speech Tester",
+		"Software Engineer in Test",
+		"Software Development Engineer in Test",
+		"Engineer in Test",
+		"Business Development Representative",
+		"Sales Development Representative",
+		"Business Development Associate",
+		"BDR",
+		"SDR",
+		"Sales Engineer",
+	}
+
+	for _, title := range shouldReject {
+		res := f.Check(title, "Acme Corp", "Go and Python")
+		if !res.Rejected {
+			t.Errorf("expected rejection for noise role %q, got passed", title)
+		}
+	}
+
+	shouldPass := []string{
+		"Software Engineer",
+		"Backend Software Engineer",
+		"Junior Backend Software Engineer",
+		"Platform Engineer",
+		"Cloud Software Engineer",
+		"Distributed Systems Engineer",
+		"React Developer",
+		"Software Engineer (ASAP Start)",
+		"Basic Systems Software Engineer",
+	}
+
+	for _, title := range shouldPass {
+		res := f.Check(title, "Acme Corp", "Go, Python and SQL")
+		if res.Rejected {
+			t.Errorf("expected pass for valid role %q, got rejected: %s", title, res.Reason)
+		}
+	}
+}

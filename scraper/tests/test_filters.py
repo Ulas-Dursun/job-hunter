@@ -88,6 +88,77 @@ class TestFilters(unittest.TestCase):
         self.assertTrue(is_target_location("Anywhere in France, Belgium, Spain"))
         self.assertTrue(is_target_location("Brussels, Belgium"))
         self.assertTrue(is_target_location("Istanbul, Turkey"))
+        self.assertTrue(is_target_location("İstanbul, Türkiye"))
+
+    def test_rejects_noise_roles_without_false_positives(self):
+        noise_titles = [
+            "iOS Engineer",
+            "Android Engineer",
+            "Flutter Developer",
+            "React Native Engineer",
+            "Mobile Developer",
+            "Mobile Engineer",
+            "Electrical Engineer (Launcher/Electronic Warfare)",
+            "AIT Propulsion Engineer",
+            "PIC Layout Engineer",
+            "PCB Design Engineer",
+            "RF Engineer",
+            "Firmware Engineer",
+            "RTOS Software Engineer",
+            "FPGA Engineer",
+            "Verilog Engineer",
+            "VHDL Engineer",
+            "ASIC Verification Engineer",
+            "Mechanical Engineer",
+            "Hardware Engineer",
+            "Développeur Fullstack Shopify",
+            "WordPress Developer",
+            "Drupal Developer",
+            "Magento Developer",
+            "Salesforce Developer",
+            "ServiceNow Developer",
+            "SAP ABAP Developer",
+            "SAP/ABAP Consultant",
+            "Manual QA Engineer",
+            "QA Analyst",
+            "Manual Test Engineer",
+            "SDET",
+            "Quality Assurance Engineer",
+            "AI Speech Tester",
+            "Software Engineer in Test",
+            "Software Development Engineer in Test",
+            "Engineer in Test",
+            "Business Development Representative",
+            "Sales Development Representative",
+            "Business Development Associate",
+            "BDR",
+            "SDR",
+            "Sales Engineer",
+        ]
+        for t in noise_titles:
+            self.assertTrue(is_rejected_title(t), f"expected rejected: {t}")
+            self.assertFalse(is_tech_title(t, "Python Go SQL"), f"expected filtered out: {t}")
+
+        valid_titles = [
+            "Software Engineer",
+            "Backend Software Engineer",
+            "Junior Backend Software Engineer",
+            "Platform Engineer",
+            "React Developer",
+            "Software Engineer (ASAP Start)",
+            "Basic Systems Software Engineer",
+        ]
+        for t in valid_titles:
+            self.assertFalse(is_rejected_title(t), f"unexpected rejection: {t}")
+            self.assertTrue(is_tech_title(t, "Python Go SQL"), f"expected pass: {t}")
+
+    def test_ats_hybrid_requires_eu_tr_or_remote_signal(self):
+        self.assertFalse(is_allowed_location("Hybrid"))
+        self.assertFalse(is_allowed_location("Hybrid - Boston"))
+        self.assertFalse(is_allowed_location("Hybrid (Tel Aviv)"))
+        self.assertTrue(is_allowed_location("Hybrid - Berlin, Germany"))
+        self.assertTrue(is_allowed_location("Brussels, Belgium (Hybrid)"))
+        self.assertTrue(is_allowed_location("Remote / Hybrid"))
 
     def test_config_key_parity_and_copenhagen_presence(self):
         root = Path(__file__).resolve().parents[2]

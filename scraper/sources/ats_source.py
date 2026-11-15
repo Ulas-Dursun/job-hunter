@@ -105,8 +105,9 @@ def is_allowed_location(loc: str, country_code: str = "") -> bool:
         return True
     if has_disallowed:
         return False
-    # Global şirketlerde sadece "Remote"/"Home Based"/"Anywhere" veya "Hybrid" yazıyorsa ve ülke kısıtı yoksa kabul et
-    if is_target_location(loc) or "hybrid" in loc_lower:
+    # Global şirketlerde yalnızca "Remote"/"Home Based"/"Anywhere" gibi bölge kısıtı olmayan lokasyonları kabul et;
+    # tek başına "Hybrid" ifadesi EU/TR sinyali olmadan kabul edilmez.
+    if is_target_location(loc):
         return True
     return False
 

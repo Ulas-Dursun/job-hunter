@@ -61,11 +61,35 @@ else
     echo "→ [2/4] Python sanal ortamı (.venv) hazır."
 fi
 
+resolve_dashboard_port() {
+    local port=""
+    local cfg_file
+    for cfg_file in "config.local.yaml" "config.yaml"; do
+        if [ -f "$cfg_file" ]; then
+            port=$(awk -F: '/^[[:space:]]*dashboard_port[[:space:]]*:/ {
+                val=$2
+                sub(/#.*/, "", val)
+                gsub(/[^0-9]/, "", val)
+                if (val != "") { print val; exit }
+            }' "$cfg_file" 2>/dev/null || true)
+            if [ -n "$port" ]; then
+                break
+            fi
+        fi
+    done
+    if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        port=8080
+    fi
+    echo "$port"
+}
+
 # 3. Go Orchestrator kontrolü ve arka planda başlatma
-DASHBOARD_URL="http://127.0.0.1:8080/api/stats"
+DASHBOARD_PORT="$(resolve_dashboard_port)"
+DASHBOARD_URL="http://127.0.0.1:${DASHBOARD_PORT}/api/stats"
+DASHBOARD_UI_URL="http://localhost:${DASHBOARD_PORT}"
 if [ "$RESTART_ORCHESTRATOR" -eq 0 ] && curl -fsS --max-time 2 "$DASHBOARD_URL" >/dev/null 2>&1; then
     echo ""
-    echo "→ [3/4] Go Orchestrator zaten aktif (http://localhost:8080)"
+    echo "→ [3/4] Go Orchestrator zaten aktif ($DASHBOARD_UI_URL)"
 else
     echo ""
     if [ "$RESTART_ORCHESTRATOR" -eq 1 ]; then
@@ -73,10 +97,31 @@ else
     else
         echo "→ [3/4] Go Orchestrator MacBook için derlenip başlatılıyor..."
     fi
-    # Eski çalışan orchestrator süreci varsa temizle
+    # Eski çalışan orchestrator süreci varsa temizle ve kapanmasını bekle
     if pgrep -f "./bin/orchestrator" >/dev/null 2>&1; then
         pkill -f "./bin/orchestrator" >/dev/null 2>&1 || true
-        sleep 1
+        STOPPED=0
+        for i in $(seq 1 20); do
+            if ! pgrep -f "./bin/orchestrator" >/dev/null 2>&1; then
+                STOPPED=1
+                break
+            fi
+            sleep 0.25
+        done
+        if [ "$STOPPED" -ne 1 ]; then
+            pkill -9 -f "./bin/orchestrator" >/dev/null 2>&1 || true
+            for i in $(seq 1 8); do
+                if ! pgrep -f "./bin/orchestrator" >/dev/null 2>&1; then
+                    STOPPED=1
+                    break
+                fi
+                sleep 0.25
+            done
+        fi
+        if [ "$STOPPED" -ne 1 ]; then
+            echo "[!] HATA: Eski orchestrator süreci sonlandırılamadı."
+            exit 1
+        fi
     fi
     mkdir -p bin
     go build -o ./bin/orchestrator ./cmd/orchestrator
@@ -107,7 +152,7 @@ if [ "$JOB_COUNT" = "0" ] && [ -f "./backups/applied_history_seed.sql" ]; then
 fi
 
 # Tarayıcıda arayüzü aç
-open "http://localhost:8080" >/dev/null 2>&1 || true
+open "$DASHBOARD_UI_URL" >/dev/null 2>&1 || true
 
 # 4. Python Scraper (Tek seferlik tarama)
 echo ""
@@ -115,5 +160,5 @@ echo "→ [4/4] Scraper başlatılıyor (güncel Avrupa & TR ilanları çekiliyo
 PYTHONPATH="." ./.venv/bin/python -m scraper.main --once
 
 echo ""
-echo "✓ Tarama tamamlandı! Arayüz: http://localhost:8080"
+echo "✓ Tarama tamamlandı! Arayüz: $DASHBOARD_UI_URL"
 echo "══════════════════════════════════════════════════"

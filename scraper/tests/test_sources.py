@@ -75,6 +75,7 @@ _install_optional_stubs()
 
 from scraper.main import filter_sources_by_arg  # noqa: E402
 from scraper.models.job import Job  # noqa: E402
+from scraper.sources.arbeitnow_source import ArbeitnowSource  # noqa: E402
 from scraper.sources.ats_source import ATSSource, is_allowed_location  # noqa: E402
 from scraper.sources.eurocontrol_source import EurocontrolSource  # noqa: E402
 from scraper.sources.filters import is_target_location, is_tech_title  # noqa: E402
@@ -452,6 +453,102 @@ class TestPhase2BSources(unittest.TestCase):
             [s.name for s in filter_sources_by_arg(sources, " ats , ARBEITNOW ")],
             ["ats", "arbeitnow"],
         )
+
+    def test_jobspy_row_to_job_prefilters_noise_and_non_target_locations(self):
+        src = JobSpySource({})
+        base_row = {
+            "company": "Acme Corp",
+            "job_url": "https://example.com/jobs/999",
+            "site": "linkedin",
+            "id": "999",
+            "location": "Brussels, Belgium",
+            "description": "Python and Go backend services",
+            "date_posted": None,
+        }
+
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Senior Backend Engineer")))
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Electrical Engineer")))
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Développeur Fullstack Shopify")))
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Account Executive", description="B2B sales")))
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Backend Engineer", location="San Francisco, CA")))
+        self.assertIsNone(src._row_to_job(dict(base_row, title="Backend Engineer", location="Remote - US")))
+
+        valid = src._row_to_job(dict(base_row, title="Junior Software Engineer"))
+        self.assertIsNotNone(valid)
+        self.assertEqual(valid.title, "Junior Software Engineer")
+
+    def test_arbeitnow_pagination_and_location_and_noise_filters(self):
+        src = ArbeitnowSource({"max_pages": 2})
+
+        page1 = MagicMock(status_code=200)
+        page1.json.return_value = {
+            "data": [
+                {
+                    "slug": "go-be-1",
+                    "title": "Junior Backend Engineer",
+                    "company_name": "BerlinCo",
+                    "url": "https://arbeitnow.com/jobs/go-be-1",
+                    "location": "Berlin",
+                    "remote": False,
+                    "description": "<p>Build Go and PostgreSQL APIs.</p>",
+                    "tags": ["golang"],
+                },
+                {
+                    "slug": "shopify-1",
+                    "title": "Développeur Fullstack Shopify",
+                    "company_name": "ShopCo",
+                    "url": "https://arbeitnow.com/jobs/shopify-1",
+                    "location": "Paris",
+                    "remote": False,
+                    "description": "<p>Shopify themes</p>",
+                    "tags": ["shopify"],
+                },
+                {
+                    "slug": "us-only-1",
+                    "title": "Software Engineer",
+                    "company_name": "USCo",
+                    "url": "https://arbeitnow.com/jobs/us-only-1",
+                    "location": "San Francisco, CA",
+                    "remote": True,
+                    "description": "<p>Python backend</p>",
+                    "tags": ["python"],
+                },
+            ],
+            "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+        }
+        page2 = MagicMock(status_code=200)
+        page2.json.return_value = {
+            "data": [
+                {
+                    "slug": "go-be-1",  # duplicate across pages
+                    "title": "Junior Backend Engineer",
+                    "company_name": "BerlinCo",
+                    "url": "https://arbeitnow.com/jobs/go-be-1",
+                    "location": "Berlin",
+                    "remote": False,
+                    "description": "<p>Build Go and PostgreSQL APIs.</p>",
+                    "tags": ["golang"],
+                },
+                {
+                    "slug": "remote-eu-2",
+                    "title": "Platform Engineer",
+                    "company_name": "CloudEU",
+                    "url": "https://arbeitnow.com/jobs/remote-eu-2",
+                    "location": "",
+                    "remote": True,
+                    "description": "<p>Kubernetes and Go.</p>",
+                    "tags": ["kubernetes"],
+                },
+            ],
+            "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=3"},
+        }
+
+        with patch.object(src.session, "get", side_effect=[page1, page2]) as mock_get:
+            jobs = src.fetch(["backend"], "Brussels, Belgium")
+
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual([j.external_id for j in jobs], ["an:go-be-1", "an:remote-eu-2"])
+        self.assertEqual(jobs[1].location, "Remote (EU)")
 
 
 if __name__ == "__main__":

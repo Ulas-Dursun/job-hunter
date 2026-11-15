@@ -29,6 +29,18 @@ var defaultBlacklistKeywords = []string{
 	"customer success", "fincrime", "financial crime", "risk analyst", "operational risk",
 	"credit risk", "deal intelligence", "cost analyst", "strategic finance",
 	"investor relations", "workday", "field engineer", "dijital pazarlama", "architect",
+	// Mobile
+	"ios developer", "android developer", "ios engineer", "android engineer",
+	"flutter", "react native", "mobile developer", "mobile engineer",
+	// Non-SWE / Hardware / EE / RF / Aerospace-donanım
+	"electrical engineer", "electronic warfare", "propulsion engineer", "pic layout",
+	"pcb", "rf engineer", "firmware", "rtos", "fpga", "verilog", "vhdl", "asic",
+	"mechanical engineer", "hardware engineer",
+	// Low-fit / CMS / ERP / Manual QA / Speech tester / Sales-BDR (containsWord tam kelime sınırı kontrolü yapar; "asap" etkilenmez)
+	"shopify", "wordpress", "drupal", "magento", "salesforce", "servicenow", "abap", "sap",
+	"manual qa", "qa analyst", "manual test", "sdet", "quality assurance", "speech tester",
+	"software engineer in test", "software development engineer in test", "engineer in test",
+	"business development representative", "sales development representative", "business development", "bdr", "sdr", "sales",
 }
 
 // NewCheapFilter, config'deki blacklist_keywords listesinden ve yerleşik kurumsal/kıdem redlerinden filter oluşturur.

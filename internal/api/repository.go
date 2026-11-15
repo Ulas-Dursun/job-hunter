@@ -53,6 +53,7 @@ const baseJobColumns = `
 	ai_action, ai_reasoning, role_family, status,
 	(cover_letter IS NOT NULL AND cover_letter <> '' AND tailored_cv IS NOT NULL) AS has_tailored,
 	(interview_prep IS NOT NULL) AS has_interview_prep,
+	(cold_outreach IS NOT NULL) AS has_cold_outreach,
 	scraped_at`
 
 // listJobColumns: liste yanıtında açıklama 2000 karaktere kırpılır (kategori sınıflandırması ilk ~1800 karaktere bakar).
@@ -97,7 +98,7 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 			&j.MatchScore, &j.SkillOverlap, &j.MissingSkills, &j.RedFlags,
 			&rawBreakdown,
 			&j.AIAction, &j.AIReasoning, &j.RoleFamily, &j.Status,
-			&j.HasTailored, &j.HasInterviewPrep, &j.ScrapedAt,
+			&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning job row: %w", err)
 		}
@@ -153,7 +154,7 @@ func (r *Repository) GetJob(ctx context.Context, id string) (*JobDTO, error) {
 		&j.MatchScore, &j.SkillOverlap, &j.MissingSkills, &j.RedFlags,
 		&rawBreakdown,
 		&j.AIAction, &j.AIReasoning, &j.RoleFamily, &j.Status,
-		&j.HasTailored, &j.HasInterviewPrep, &j.ScrapedAt,
+		&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -395,6 +396,48 @@ func (r *Repository) SaveInterviewPrep(ctx context.Context, id string, assets an
 	_, err = r.pool.Exec(ctx, query, rawJSON, id)
 	if err != nil {
 		return fmt.Errorf("saving interview prep: %w", err)
+	}
+	return nil
+}
+
+// GetColdOutreach retrieves previously generated cold outreach messages from DB if cached.
+func (r *Repository) GetColdOutreach(ctx context.Context, id string) (*ColdOutreachResponseDTO, error) {
+	query := `SELECT id, cold_outreach FROM jobs WHERE id = $1::uuid`
+	var jobID string
+	var rawOutreach []byte
+
+	err := r.pool.QueryRow(ctx, query, id).Scan(&jobID, &rawOutreach)
+	if err != nil {
+		return nil, fmt.Errorf("fetching cold outreach: %w", err)
+	}
+
+	if len(rawOutreach) == 0 {
+		return nil, nil // Not cached yet
+	}
+
+	var res ColdOutreachResponseDTO
+	if err := json.Unmarshal(rawOutreach, &res); err != nil {
+		return nil, nil // Corrupted or invalid JSON, re-generate
+	}
+	if res.Warnings == nil {
+		res.Warnings = []string{}
+	}
+	res.JobID = jobID
+	res.Cached = true
+	return &res, nil
+}
+
+// SaveColdOutreach stores the generated cold outreach messages in the jobs table.
+func (r *Repository) SaveColdOutreach(ctx context.Context, id string, assets any) error {
+	rawJSON, err := json.Marshal(assets)
+	if err != nil {
+		return fmt.Errorf("marshaling cold outreach: %w", err)
+	}
+
+	query := `UPDATE jobs SET cold_outreach = $1::jsonb WHERE id = $2::uuid`
+	_, err = r.pool.Exec(ctx, query, rawJSON, id)
+	if err != nil {
+		return fmt.Errorf("saving cold outreach: %w", err)
 	}
 	return nil
 }

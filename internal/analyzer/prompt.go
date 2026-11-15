@@ -13,13 +13,16 @@ import (
 // Ayrıca kullanıcının Kanban kararlarından (applied/interview vs skipped/rejected)
 // öğrenilen dinamik geri bildirim özeti (feedbackText) çalışma zamanında güncellenebilir.
 type PromptBuilder struct {
-	candidateName string
-	profileText   string
-	targetCities  string
-	cloudSummary  string
-	archBonusNote string
-	mu            sync.RWMutex
-	feedbackText  string
+	candidateName       string
+	profileText         string
+	targetCities        string
+	cloudSummary        string
+	archBonusNote       string
+	langBarrierRule     string
+	locationTierRules   string
+	targetRegionLabel   string
+	mu                  sync.RWMutex
+	feedbackText        string
 }
 
 func NewPromptBuilder(cfg *config.CandidateConfig) *PromptBuilder {
@@ -46,13 +49,75 @@ func NewPromptBuilder(cfg *config.CandidateConfig) *PromptBuilder {
 	if cfg != nil && strings.TrimSpace(cfg.ArchitecturalBonusNote) != "" {
 		archBonus = strings.TrimSpace(cfg.ArchitecturalBonusNote)
 	}
-	return &PromptBuilder{
-		candidateName: name,
-		profileText:   buildProfile(cfg),
-		targetCities:  targetCities,
-		cloudSummary:  cloudSummary,
-		archBonusNote: archBonus,
+	candidateLocation := ""
+	if cfg != nil {
+		candidateLocation = strings.TrimSpace(cfg.Location)
 	}
+	langBarrierRule, locationTierRules, targetRegionLabel := buildLocationStrategy(candidateLocation, targetCities)
+	return &PromptBuilder{
+		candidateName:     name,
+		profileText:       buildProfile(cfg),
+		targetCities:      targetCities,
+		cloudSummary:      cloudSummary,
+		archBonusNote:     archBonus,
+		langBarrierRule:   langBarrierRule,
+		locationTierRules: locationTierRules,
+		targetRegionLabel: targetRegionLabel,
+	}
+}
+
+// isEUOrBrusselsBase reports whether candidateLocation points to Brussels/Belgium/Benelux/EU
+// (or is empty for backwards-compatible default behavior).
+func isEUOrBrusselsBase(candidateLocation string) bool {
+	low := strings.ToLower(strings.TrimSpace(candidateLocation))
+	if low == "" {
+		return true
+	}
+	euMarkers := []string{
+		"brussels", "bruxelles", "belgium", "belgique", "belgië",
+		"benelux", "netherlands", "amsterdam", "rotterdam", "eindhoven", "utrecht",
+		"germany", "berlin", "munich", "luxembourg", "denmark", "copenhagen",
+		"france", "paris", "europe", "eu",
+	}
+	for _, marker := range euMarkers {
+		if containsTechToken(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildLocationStrategy(candidateLocation, targetCities string) (langBarrier, tierRules, targetRegionLabel string) {
+	if isEUOrBrusselsBase(candidateLocation) {
+		langBarrier = `2. NON-ENGLISH MANDATORY LANGUAGE BARRIER (INCLUDING BRUSSELS FR/NL): Explicitly mandates fluent French, Dutch, German, or Danish — especially Brussels/Belgium roles requiring "fluent FR/NL", "bilingual FR-NL required", "Français courant", or "Nederlands vereist" ("Deutsch C1", "flydende dansk") without accepting English-only -> score 2.0-3.5, action "skip" (add language barrier to red_flags).
+     3. US / OVERSEAS ON-SITE: On-site in US/Canada/Australia/APAC -> score 1.5-2.5, action "skip".`
+		tierRules = `- LOCATION ACCESSIBILITY TIERS (guide location_fit 0.0-1.0):
+     * TIER-1 HIGH ACCESSIBILITY (location_fit 0.8-1.0): Brussels & Belgium (work authorization / sponsorship context per Candidate Profile), Netherlands (Amsterdam, Rotterdam, Eindhoven, Utrecht — strong HSM sponsorship ecosystem), and EU/Global Remote.
+     * TIER-2 EUROPEAN TARGETS (location_fit 0.6-0.8): Germany (Berlin, Munich), Luxembourg, Denmark (Copenhagen).
+     * TIER-3 HIGH-VALUE / SPONSORSHIP-CRITICAL OR SECONDARY MARKETS (location_fit <= 0.5-0.6):
+       - Turkey (Istanbul, Ankara, Izmir, Turkey, Türkiye): Since the candidate is currently based in Brussels, roles located in Turkey are Tier-3 and MUST be capped at location_fit <= 0.5.
+       - Switzerland (Zurich, Geneva) & UK (London): Very high-value targets, but sponsorship is critical for junior/new-grad candidates.
+       - If sponsorship is explicitly offered OR the employer is Big Tech / international org (e.g. CERN, major global tech) -> strong score (location_fit 0.8-1.0, do NOT penalize).
+       - If "no sponsorship / must already hold UK or CH permit" -> STRICT SKIP (2.0-3.0, action "skip").
+       - If sponsorship is unstated in UK/CH at a smaller/local company -> keep location_fit moderate (0.5-0.6) and note sponsorship uncertainty in red_flags.
+     - KRİTİK KURAL (Hedef Dışı Remote & Belirsiz Hybrid): 'Remote, KSA', 'Remote - US', 'Remote, APAC', 'Remote, LATAM', 'Remote, India/Canada/Brazil/Australia' gibi AB/EMEA/Türkiye dışı bir ülkeye veya bölgeye kilitli Remote ilanlara ASLA yüksek puan verme (location_fit: 0.0 ver, match_score <= 3.5 ve action: "skip" yap). Ayrıca lokasyon yalnızca "Hybrid" veya "Onsite" yazıyorsa ve ilan metninde hedef ülkelerden (Belçika, Hollanda, Almanya, Lüksemburg, İsviçre, İngiltere, Türkiye vb.) biri açıkça geçmiyorsa location_fit en fazla 0.4 olabilir.`
+		targetRegionLabel = "target European locations"
+		return langBarrier, tierRules, targetRegionLabel
+	}
+
+	langBarrier = fmt.Sprintf(`2. NON-ENGLISH MANDATORY LANGUAGE BARRIER: Explicitly mandates fluency in a local language that the candidate does NOT speak (check Spoken Languages in Candidate Profile) without accepting English-only -> score 2.0-3.5, action "skip" (add language barrier to red_flags).
+     3. OUT-OF-REGION ON-SITE: On-site outside %s and target locations (%s) without explicit visa sponsorship -> score 1.5-2.5, action "skip".`, candidateLocation, targetCities)
+	tierRules = fmt.Sprintf(`- LOCATION ACCESSIBILITY TIERS (guide location_fit 0.0-1.0):
+     * TIER-1 HOME BASE & HIGH ACCESSIBILITY (location_fit 0.8-1.0): %s (candidate's current home base — no sponsorship barrier), target locations (%s) where the candidate already has work authorization, and Remote roles compatible with %s.
+     * TIER-2 SECONDARY / RELOCATION TARGETS (location_fit 0.6-0.8): Other target locations (%s) where visa sponsorship or relocation support is plausible for strong candidates.
+     * TIER-3 SPONSORSHIP-CRITICAL / DISTANT MARKETS (location_fit <= 0.5-0.6):
+       - Roles outside %s that require cross-border visa sponsorship at smaller/local companies where sponsorship is unstated -> keep location_fit moderate (0.5-0.6) and note sponsorship uncertainty in red_flags.
+       - If sponsorship is explicitly offered OR the employer is Big Tech / international org -> strong score (location_fit 0.8-1.0, do NOT penalize).
+       - If "no sponsorship / must already hold local work permit" outside the candidate's authorized region -> STRICT SKIP (2.0-3.0, action "skip").
+     - KRİTİK KURAL (Hedef Dışı Remote & Belirsiz Hybrid): Adayın bulunduğu bölge veya hedef lokasyonları (%s) dışındaki ülkelere/bölgelere kilitli Remote ilanlara ASLA yüksek puan verme (location_fit: 0.0 ver, match_score <= 3.5 ve action: "skip" yap). Ayrıca lokasyon yalnızca "Hybrid" veya "Onsite" yazıyorsa ve ilan metninde adayın home-base'i (%s) veya hedef lokasyonlarından (%s) biri açıkça geçmiyorsa location_fit en fazla 0.4 olabilir.`,
+		candidateLocation, targetCities, candidateLocation, targetCities, candidateLocation, targetCities, candidateLocation, targetCities)
+	targetRegionLabel = "target locations"
+	return langBarrier, tierRules, targetRegionLabel
 }
 
 // SetFeedback, kullanıcının geçmiş başvuru/eleme kararlarından üretilen özeti günceller.
@@ -73,7 +138,7 @@ func (p *PromptBuilder) Build(title, company, location, description string) stri
 
 	feedbackBlock := ""
 	if fb != "" {
-		feedbackBlock = "\nCANDIDATE HISTORICAL PREFERENCES (Calibrate scoring using his real past decisions):\n" + fb + "\n"
+		feedbackBlock = "\nCANDIDATE HISTORICAL PREFERENCES (Calibrate scoring using their real past decisions):\n" + fb + "\n"
 	}
 
 	return fmt.Sprintf(`You are an elite technical talent partner and hiring advisor evaluating career opportunities for a versatile Software Engineering candidate (%s).
@@ -89,7 +154,7 @@ Description: %s
 === END JOB POSTING ===
 
 Your task:
-Determine whether this role is a strong career match for the candidate across his 4 core target pillars (plus broad 0-2 year Software/Data/Solutions roles):
+Determine whether this role is a strong career match for the candidate across their 4 core target pillars (plus broad 0-2 year Software/Data/Solutions roles):
 1. Backend & Systems Software: Go, Java (Spring Boot), Python, Rust, Distributed Systems, Concurrency, REST APIs, Microservices.
 2. Cloud, Platform & DevOps / SRE: %s.
 3. Data Engineering, Analytics & ML: SQL, Python, PostgreSQL, Real-time Data Processing, Data Pipelines, Analytics, Business Intelligence, Machine Learning fundamentals (university coursework).
@@ -186,24 +251,14 @@ CRITICAL RULES (MUST OBEY):
    - Use the candidate's Location & Mobility, availability, and Work Experience as stated in the Candidate Profile.
    - HARD DISQUALIFIERS (STRICT SKIP < 3.5):
      1. EXPLICIT NO-SPONSORSHIP: Explicitly mandates "EU/EEA citizenship required", "No visa sponsorship provided", "Must already hold UK or CH permit", or "Must already hold permanent unrestricted work permit" -> score 2.0-3.0, location_fit <= 0.1, action "skip".
-     2. NON-ENGLISH MANDATORY LANGUAGE BARRIER (INCLUDING BRUSSELS FR/NL): Explicitly mandates fluent French, Dutch, German, or Danish — especially Brussels/Belgium roles requiring "fluent FR/NL", "bilingual FR-NL required", "Français courant", or "Nederlands vereist" ("Deutsch C1", "flydende dansk") without accepting English-only -> score 2.0-3.5, action "skip" (add language barrier to red_flags).
-     3. US / OVERSEAS ON-SITE: On-site in US/Canada/Australia/APAC -> score 1.5-2.5, action "skip".
+     %s
      4. INTERNATIONAL ORGANIZATION SECONDMENT: "Secondment" postings (temporary assignment from member states / national administrations) are ineligible for external individual applicants -> score < 3.5, action "skip" (add "Secondment posting (member-state assignment only)" to red_flags).
 
-   - LOCATION ACCESSIBILITY TIERS (guide location_fit 0.0-1.0):
-     * TIER-1 HIGH ACCESSIBILITY (location_fit 0.8-1.0): Brussels & Belgium (work authorization / sponsorship context per Candidate Profile), Netherlands (Amsterdam, Rotterdam, Eindhoven, Utrecht — strong HSM sponsorship ecosystem), and EU/Global Remote.
-     * TIER-2 EUROPEAN TARGETS (location_fit 0.6-0.8): Germany (Berlin, Munich), Luxembourg, Denmark (Copenhagen).
-     * TIER-3 HIGH-VALUE / SPONSORSHIP-CRITICAL OR SECONDARY MARKETS (location_fit <= 0.5-0.6):
-       - Turkey (Istanbul, Ankara, Izmir, Turkey, Türkiye): Since the candidate is currently based in Brussels, roles located in Turkey are Tier-3 and MUST be capped at location_fit <= 0.5.
-       - Switzerland (Zurich, Geneva) & UK (London): Very high-value targets, but sponsorship is critical for junior/new-grad candidates.
-       - If sponsorship is explicitly offered OR the employer is Big Tech / international org (e.g. CERN, major global tech) -> strong score (location_fit 0.8-1.0, do NOT penalize).
-       - If "no sponsorship / must already hold UK or CH permit" -> STRICT SKIP (2.0-3.0, action "skip").
-       - If sponsorship is unstated in UK/CH at a smaller/local company -> keep location_fit moderate (0.5-0.6) and note sponsorship uncertainty in red_flags.
-     - KRİTİK KURAL (Hedef Dışı Remote & Belirsiz Hybrid): 'Remote, KSA', 'Remote - US', 'Remote, APAC', 'Remote, LATAM', 'Remote, India/Canada/Brazil/Australia' gibi AB/EMEA/Türkiye dışı bir ülkeye veya bölgeye kilitli Remote ilanlara ASLA yüksek puan verme (location_fit: 0.0 ver, match_score <= 3.5 ve action: "skip" yap). Ayrıca lokasyon yalnızca "Hybrid" veya "Onsite" yazıyorsa ve ilan metninde hedef ülkelerden (Belçika, Hollanda, Almanya, Lüksemburg, İsviçre, İngiltere, Türkiye vb.) biri açıkça geçmiyorsa location_fit en fazla 0.4 olabilir.
+   %s
 
    - TARGET CITY 0-2 YEAR / GRADUATE OPPORTUNITY RULE (WORTH TRYING — DO NOT PENALIZE SILENCE ON VISA IN TIER-1/TIER-2):
-     * Most European employers do NOT explicitly mention visa sponsorship in job ads even when they sponsor strong junior/graduate candidates.
-     * Therefore, if an English-speaking role in the candidate's target European locations (%s) does NOT forbid sponsorship:
+     * Most employers do NOT explicitly mention visa sponsorship in job ads even when they sponsor strong junior/graduate candidates.
+     * Therefore, if an English-speaking role in the candidate's %s (%s) does NOT forbid sponsorship:
        a) If it is explicitly Junior / Graduate / New Grad / Associate / 0-2 years AND tech fit is strong:
           -> Score 7.2 - 8.4 and set action to "apply"! Worth trying!
           -> If the posting does not explicitly confirm sponsorship, note in red_flags: "Visa sponsorship not explicitly stated (0-2 yr target-city role — worth applying)".
@@ -228,7 +283,8 @@ OUTPUT RULES:
 - skill_overlap, missing_skills, and red_flags must be concise and evidence-based.
 - score_breakdown values must stay within their max ranges (tech_fit <= 5.0, seniority_fit <= 2.5, domain_fit <= 1.5, location_fit <= 1.0) and their sum should align with match_score.`,
 		p.candidateName, p.profileText, feedbackBlock, title, company, location, desc,
-		p.cloudSummary, p.targetCities, p.archBonusNote, p.targetCities, p.targetCities,
+		p.cloudSummary, p.targetCities, p.archBonusNote, p.targetCities,
+		p.langBarrierRule, p.locationTierRules, p.targetRegionLabel, p.targetCities,
 	)
 }
 

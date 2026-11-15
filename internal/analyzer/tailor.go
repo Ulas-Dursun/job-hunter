@@ -240,11 +240,9 @@ func (s *TailorService) GenerateTailoredAssets(
 	title, company, location, description string,
 ) (*TailoredAssets, error) {
 	prompt := s.buildPrompt(title, company, location, description)
-	rawText, err := s.client.Generate(ctx, prompt, 3500, 0.25)
-	if err != nil {
-		return nil, err
-	}
-	return parseTailoredResultWithAllowlist(rawText, s.ownedSkills, s.unownedTech...)
+	return generateWithParseRetry(ctx, s.client, prompt, 3500, 0.25, "tailor", func(rawText string) (*TailoredAssets, error) {
+		return parseTailoredResultWithAllowlist(rawText, s.ownedSkills, s.unownedTech...)
+	})
 }
 
 func (s *TailorService) buildPrompt(title, company, location, description string) string {

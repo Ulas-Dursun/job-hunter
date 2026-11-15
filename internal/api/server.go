@@ -31,6 +31,7 @@ func StartServer(ctx context.Context, port int, pool *pgxpool.Pool, tailor *anal
 	mux.HandleFunc("PATCH /api/jobs/{id}/status", h.UpdateJobStatus)
 	mux.HandleFunc("POST /api/jobs/{id}/tailor", h.TailorJob)
 	mux.HandleFunc("POST /api/jobs/{id}/interview-prep", h.InterviewPrepJob)
+	mux.HandleFunc("POST /api/jobs/{id}/outreach", h.ColdOutreachJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", h.DeleteJob)
 	mux.HandleFunc("DELETE /api/jobs", h.ClearJobs)
 

@@ -64,6 +64,17 @@ REJECT_TITLE_KEYWORDS = [
     "intern", "internship", "stajyer", "stajyeri", "staj", "stajı", "working student", "werkstudent",
     "praktikum", "praktikant", "praktikantin", "stagiair", "stagiaire", "offre de stage", "ausbildung",
     "qa engineer", "test engineer", "ios developer", "android developer",
+    # Mobile
+    "ios engineer", "android engineer", "flutter", "react native", "mobile developer", "mobile engineer",
+    # Non-SWE / Hardware / EE / RF / Aerospace-donanım
+    "electrical engineer", "electronic warfare", "propulsion engineer", "pic layout",
+    "pcb", "rf engineer", "firmware", "rtos", "fpga", "verilog", "vhdl", "asic",
+    "mechanical engineer", "hardware engineer",
+    # Low-fit / CMS / ERP / Manual QA / Speech tester (_REJECT_RE tam kelime sınırı kullanır; "asap" etkilenmez)
+    "shopify", "wordpress", "drupal", "magento", "salesforce", "servicenow", "abap", "sap",
+    "manual qa", "qa analyst", "manual test", "sdet", "quality assurance", "speech tester",
+    "software engineer in test", "software development engineer in test", "engineer in test",
+    "business development representative", "sales development representative", "business development", "bdr", "sdr",
     "sales", "satış", "account executive", "account management", "account manager",
     "customer success", "customer support", "recruiter", "talent acquisition", "human resources",
     "marketing", "pazarlama", "dijital pazarlama", "seo", "legal", "counsel", "paralegal",
@@ -120,12 +131,12 @@ REMOTE_ONLY_INDICATORS = (
 )
 
 TARGET_LOCATION_INDICATORS = (
-    "turkey", "türkiye", "istanbul", "ankara", "izmir", "bursa", "antalya", "kocaeli",
+    "turkey", "türkiye", "istanbul", "i\u0307stanbul", "ankara", "izmir", "i\u0307zmir", "bursa", "antalya", "kocaeli",
     "brussel", "brussels", "bruxelles", "brüksel", "belgium", "belgique", "belgië", "belgie",
     "antwerp", "antwerpen", "ghent", "gent", "leuven", "zaventem", "liège", "liege",
     "mechelen", "louvain-la-neuve", "luxembourg",
     "amsterdam", "netherlands", "hollanda", "rotterdam", "utrecht", "eindhoven", "the hague", "alkmaar", "maastricht",
-    "germany", "deutschland", "almanya", "berlin", "munich", "münchen", "frankfurt", "hamburg", "cologne", "köln", "stuttgart", "düsseldorf", "dusseldorf",
+    "germany", "deutschland", "almanya", "berlin", "munich", "münchen", "frankfurt", "hamburg", "cologne", "köln", "stuttgart", "düsseldorf", "dusseldorf", "karlsruhe", "bonn", "aachen", "dresden", "leipzig", "nuremberg", "nürnberg", "heidelberg", "hannover",
     "london", "uk", "united kingdom", "england", "scotland", "manchester", "edinburgh", "cambridge", "bristol",
     "france", "fransa", "paris", "lyon", "toulouse",
     "switzerland", "isviçre", "zurich", "zürich", "geneva", "genève", "lausanne", "basel", "bern",

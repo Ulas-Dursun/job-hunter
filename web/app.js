@@ -52,34 +52,61 @@ const SOURCE_META = {
 }
 
 // ── API Helpers ───────────────────────────────────────────────────
+async function requestJSON(url, options = {}, defaultError = 'İstek başarısız') {
+    const r = await fetch(url, options)
+    if (r.status === 204) return null
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok) {
+        throw new Error(data.error || `${defaultError} (HTTP ${r.status})`)
+    }
+    return data
+}
+
 const API = {
-    getJobs: () => fetch('/api/jobs?limit=1000').then(r => r.json()),
-    getStats: () => fetch('/api/stats').then(r => r.json()),
-    updateStatus: (id, status) => fetch(`/api/jobs/${id}/status`, {
+    getJobs: async () => {
+        const pageSize = 1000
+        let offset = 0
+        let allJobs = []
+        let total = 0
+
+        while (true) {
+            const page = await requestJSON(
+                `/api/jobs?limit=${pageSize}&offset=${offset}`,
+                {},
+                'İlanlar yüklenemedi'
+            )
+            const batch = Array.isArray(page && page.jobs) ? page.jobs : []
+            if (page && typeof page.total === 'number') {
+                total = page.total
+            }
+            allJobs = allJobs.concat(batch)
+
+            if (batch.length < pageSize || (total > 0 && allJobs.length >= total)) {
+                break
+            }
+            offset += batch.length
+        }
+
+        return { jobs: allJobs, total: total || allJobs.length }
+    },
+    getJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, {}, 'İlan detayı alınamadı'),
+    getStats: () => requestJSON('/api/stats', {}, 'İstatistikler yüklenemedi'),
+    updateStatus: (id, status) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
-    }).then(async r => {
-        const data = await r.json().catch(() => ({}))
-        if (!r.ok) throw new Error(data.error || 'Durum güncellenemedi')
-        return data
-    }),
-    deleteJob: (id) => fetch(`/api/jobs/${id}`, { method: 'DELETE' }),
-    clearAll: () => fetch('/api/jobs', { method: 'DELETE', headers: { 'X-Confirm': 'true' } }),
-    tailorJob: (id, force = false) => fetch(`/api/jobs/${id}/tailor${force ? '?refresh=true' : ''}`, {
+    }, 'Durum güncellenemedi'),
+    deleteJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'İlan silinemedi'),
+    clearAll: () => requestJSON('/api/jobs', { method: 'DELETE', headers: { 'X-Confirm': 'true' } }, 'Tüm ilanlar temizlenemedi'),
+    tailorJob: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/tailor${force ? '?refresh=true' : ''}`, {
         method: 'POST'
-    }).then(async r => {
-        const data = await r.json()
-        if (!r.ok) throw new Error(data.error || 'İşlem başarısız')
-        return data
-    }),
-    interviewPrep: (id, force = false) => fetch(`/api/jobs/${id}/interview-prep${force ? '?refresh=true' : ''}`, {
+    }, 'İşlem başarısız'),
+    interviewPrep: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/interview-prep${force ? '?refresh=true' : ''}`, {
         method: 'POST'
-    }).then(async r => {
-        const data = await r.json()
-        if (!r.ok) throw new Error(data.error || 'Mülakat kiti üretilemedi')
-        return data
-    })
+    }, 'Mülakat kiti üretilemedi'),
+    outreachJob: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/outreach${force ? '?refresh=true' : ''}`, {
+        method: 'POST'
+    }, 'Cold outreach üretilemedi')
 }
 
 // ── Initialization ────────────────────────────────────────────────
@@ -106,7 +133,7 @@ async function load(showLoading = false) {
         applyFilters(showLoading)
     } catch (err) {
         console.error('Veri yüklenemedi:', err)
-        toast('Veriler yüklenirken hata oluştu', 'error')
+        toast(`Veriler yüklenirken hata oluştu: ${err.message}`, 'error')
     }
 }
 
@@ -581,14 +608,18 @@ function openDetailModal(id) {
     const descEl = document.getElementById('modal-desc')
     descEl.textContent = j.description || 'Detaylı ilan açıklaması bu kaynak tarafından sağlanmadı.'
     if ((j.description || '').length >= 2000) {
-        fetch(`/api/jobs/${encodeURIComponent(j.id)}`)
-            .then(r => (r.ok ? r.json() : null))
+        API.getJob(j.id)
             .then(full => {
                 if (full && full.description && STATE.selectedJob && STATE.selectedJob.id === j.id) {
                     descEl.textContent = full.description
                 }
             })
-            .catch(() => {})
+            .catch(err => {
+                console.warn('Tam ilan açıklaması alınamadı:', err)
+                if (STATE.selectedJob && STATE.selectedJob.id === j.id) {
+                    toast(`İlan detayı yüklenemedi: ${err.message}`, 'error')
+                }
+            })
     }
 
     document.getElementById('modal-apply-link').href = safeUrl(j.url)
@@ -599,6 +630,7 @@ function openDetailModal(id) {
 
     currentTailorData = null
     currentInterviewData = null
+    currentOutreachData = null
     activeTailorTab = 'letter'
     resetTailorAndInterviewDOM()
     const tailorContainer = document.getElementById('modal-tailor-container')
@@ -623,6 +655,13 @@ function openDetailModal(id) {
         interviewBtnText.textContent = j.has_interview_prep ? 'Mülakat Kiti (Hazır)' : 'Mülakat Kiti'
     }
 
+    const outreachBtn = document.getElementById('modal-outreach-btn')
+    const outreachBtnText = document.getElementById('modal-outreach-btn-text')
+    if (outreachBtn && outreachBtnText) {
+        outreachBtn.disabled = false
+        outreachBtnText.textContent = j.has_cold_outreach ? 'View Outreach' : 'Cold Outreach'
+    }
+
     document.getElementById('detail-modal').classList.remove('hidden')
     document.body.style.overflow = 'hidden'
 
@@ -638,6 +677,9 @@ async function preloadModalKits(j) {
         const shouldFocusInterview = !j.has_tailored || j.status === 'interview'
         await generateInterviewPrep(false, shouldFocusInterview)
     }
+    if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_cold_outreach) {
+        await generateColdOutreach(false, false)
+    }
 }
 
 function resetTailorAndInterviewDOM() {
@@ -646,11 +688,26 @@ function resetTailorAndInterviewDOM() {
     const warnText = document.getElementById('tailor-warning-text')
     if (warnText) warnText.innerHTML = ''
 
-    const idsToClearText = ['tailor-letter-text', 'tailor-cv-summary', 'interview-role-focus']
+    const outreachBanner = document.getElementById('outreach-warning-banner')
+    if (outreachBanner) outreachBanner.classList.add('hidden')
+    const outreachWarnText = document.getElementById('outreach-warning-text')
+    if (outreachWarnText) outreachWarnText.innerHTML = ''
+
+    const idsToClearText = [
+        'tailor-letter-text', 'tailor-cv-summary', 'interview-role-focus',
+        'outreach-target-persona', 'outreach-key-hook', 'outreach-linkedin-note',
+        'outreach-linkedin-dm', 'outreach-email-subject', 'outreach-email-body',
+        'outreach-follow-up'
+    ]
     idsToClearText.forEach(id => {
         const el = document.getElementById(id)
         if (el) el.textContent = ''
     })
+    const noteCounter = document.getElementById('outreach-note-counter')
+    if (noteCounter) {
+        noteCounter.textContent = '0 / 300'
+        noteCounter.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
+    }
     const idsToClearHtml = [
         'tailor-cv-experience', 'tailor-cv-projects',
         'tailor-keywords-list', 'tailor-skills-list',
@@ -668,17 +725,21 @@ function closeDetailModal() {
     STATE.selectedJob = null
     currentTailorData = null
     currentInterviewData = null
+    currentOutreachData = null
 }
 
-// ── ATS Tailor, Cover Letter & Interview Prep Logic ───────────────
+// ── ATS Tailor, Cover Letter, Interview Prep & Cold Outreach ───────
 let activeTailorTab = 'letter'
 let currentTailorData = null
 let currentInterviewData = null
+let currentOutreachData = null
 let copyFeedbackTimer = null
 
 function refreshActiveKit() {
     if (activeTailorTab === 'interview') {
         generateInterviewPrep(true, true)
+    } else if (activeTailorTab === 'outreach') {
+        generateColdOutreach(true, true)
     } else {
         generateTailoredAssets(true, activeTailorTab || 'letter')
     }
@@ -696,6 +757,18 @@ function openInterviewPrepTab() {
     }
 }
 
+function openOutreachTab() {
+    if (!STATE.selectedJob) return
+    const container = document.getElementById('modal-tailor-container')
+    if (container) container.classList.remove('hidden')
+    if (currentOutreachData) {
+        renderTabView('outreach')
+        container.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    } else {
+        generateColdOutreach(false, true)
+    }
+}
+
 async function generateTailoredAssets(force = false, targetTab = 'letter') {
     if (!STATE.selectedJob) return
     const jobId = STATE.selectedJob.id
@@ -707,6 +780,7 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
     const contentCv = document.getElementById('tailor-content-cv')
     const contentKw = document.getElementById('tailor-content-keywords')
     const contentInt = document.getElementById('tailor-content-interview')
+    const contentOutreach = document.getElementById('tailor-content-outreach')
     const btn = document.getElementById('modal-tailor-btn')
     const btnText = document.getElementById('modal-tailor-btn-text')
 
@@ -719,6 +793,7 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
         contentCv.classList.add('hidden')
         contentKw.classList.add('hidden')
         if (contentInt) contentInt.classList.add('hidden')
+        if (contentOutreach) contentOutreach.classList.add('hidden')
         if (btn) btn.disabled = true
         if (btnText) btnText.textContent = 'Üretiliyor...'
 
@@ -735,7 +810,7 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
         if (filtItem) filtItem.has_tailored = true
 
         renderTailoredData(data)
-        const tabToOpen = (targetTab && targetTab !== 'interview') ? targetTab : 'letter'
+        const tabToOpen = (targetTab && targetTab !== 'interview' && targetTab !== 'outreach') ? targetTab : 'letter'
         renderTabView(tabToOpen)
 
         if (!data.cached || force) {
@@ -744,8 +819,9 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
     } catch (err) {
         console.error('Tailor error:', err)
         toast(`Üretim başarısız: ${err.message}`, 'error')
-        if (!currentInterviewData) container.classList.add('hidden')
-        else renderTabView('interview')
+        if (currentInterviewData) renderTabView('interview')
+        else if (currentOutreachData) renderTabView('outreach')
+        else container.classList.add('hidden')
     } finally {
         loading.classList.add('hidden')
         if (btn) btn.disabled = false
@@ -764,6 +840,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
     const contentCv = document.getElementById('tailor-content-cv')
     const contentKw = document.getElementById('tailor-content-keywords')
     const contentInt = document.getElementById('tailor-content-interview')
+    const contentOutreach = document.getElementById('tailor-content-outreach')
     const intBtn = document.getElementById('modal-interview-btn')
     const intBtnText = document.getElementById('modal-interview-btn-text')
 
@@ -777,6 +854,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
             contentCv.classList.add('hidden')
             contentKw.classList.add('hidden')
             if (contentInt) contentInt.classList.add('hidden')
+            if (contentOutreach) contentOutreach.classList.add('hidden')
             container.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
         }
         if (intBtn) intBtn.disabled = true
@@ -803,12 +881,75 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
     } catch (err) {
         console.error('Interview prep error:', err)
         toast(`Mülakat kiti üretilemedi: ${err.message}`, 'error')
-        if (!currentTailorData) container.classList.add('hidden')
-        else renderTabView('letter')
+        if (currentTailorData) renderTabView('letter')
+        else if (currentOutreachData) renderTabView('outreach')
+        else container.classList.add('hidden')
     } finally {
         loading.classList.add('hidden')
         if (intBtn) intBtn.disabled = false
         if (intBtnText) intBtnText.textContent = (STATE.selectedJob && STATE.selectedJob.has_interview_prep) ? 'Mülakat Kiti (Hazır)' : 'Mülakat Kiti'
+    }
+}
+
+async function generateColdOutreach(force = false, switchAfter = true) {
+    if (!STATE.selectedJob) return
+    const jobId = STATE.selectedJob.id
+    const container = document.getElementById('modal-tailor-container')
+    const loading = document.getElementById('tailor-loading')
+    const loadingTitle = document.getElementById('tailor-loading-title')
+    const loadingDesc = document.getElementById('tailor-loading-desc')
+    const contentLetter = document.getElementById('tailor-content-letter')
+    const contentCv = document.getElementById('tailor-content-cv')
+    const contentKw = document.getElementById('tailor-content-keywords')
+    const contentInt = document.getElementById('tailor-content-interview')
+    const contentOutreach = document.getElementById('tailor-content-outreach')
+    const outreachBtn = document.getElementById('modal-outreach-btn')
+    const outreachBtnText = document.getElementById('modal-outreach-btn-text')
+
+    try {
+        container.classList.remove('hidden')
+        if (switchAfter) {
+            loading.classList.remove('hidden')
+            if (loadingTitle) loadingTitle.textContent = 'Gemini Cold Outreach Kitini Hazırlıyor...'
+            if (loadingDesc) loadingDesc.textContent = 'Hedef karar verici profili, LinkedIn bağlantı notu, DM, Cold Email ve takip mesajı hazırlanıyor.'
+            contentLetter.classList.add('hidden')
+            contentCv.classList.add('hidden')
+            contentKw.classList.add('hidden')
+            if (contentInt) contentInt.classList.add('hidden')
+            if (contentOutreach) contentOutreach.classList.add('hidden')
+            container.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }
+        if (outreachBtn) outreachBtn.disabled = true
+        if (outreachBtnText) outreachBtnText.textContent = 'Hazırlanıyor...'
+
+        const data = await API.outreachJob(jobId, force)
+        if (!STATE.selectedJob || STATE.selectedJob.id !== jobId) return
+        currentOutreachData = data
+
+        STATE.selectedJob.has_cold_outreach = true
+        const rawItem = STATE.rawJobs.find(x => x.id === jobId)
+        if (rawItem) rawItem.has_cold_outreach = true
+        const filtItem = STATE.filteredJobs.find(x => x.id === jobId)
+        if (filtItem) filtItem.has_cold_outreach = true
+
+        renderOutreachData(data)
+        if (switchAfter) {
+            renderTabView('outreach')
+        }
+
+        if (!data.cached || force) {
+            toast('✉️ Cold Outreach kiti başarıyla üretildi!', 'success')
+        }
+    } catch (err) {
+        console.error('Cold outreach error:', err)
+        toast(`Cold outreach üretilemedi: ${err.message}`, 'error')
+        if (currentTailorData) renderTabView('letter')
+        else if (currentInterviewData) renderTabView('interview')
+        else container.classList.add('hidden')
+    } finally {
+        loading.classList.add('hidden')
+        if (outreachBtn) outreachBtn.disabled = false
+        if (outreachBtnText) outreachBtnText.textContent = (STATE.selectedJob && STATE.selectedJob.has_cold_outreach) ? 'View Outreach' : 'Cold Outreach'
     }
 }
 
@@ -892,12 +1033,63 @@ function renderInterviewPrepData(data) {
     `).join('')
 }
 
+function renderOutreachData(data) {
+    const banner = document.getElementById('outreach-warning-banner')
+    const warnText = document.getElementById('outreach-warning-text')
+    if (banner && warnText) {
+        if (data.warnings && data.warnings.length > 0) {
+            warnText.innerHTML = data.warnings.map(w => `<div>• ${escapeHtml(w)}</div>`).join('')
+            banner.classList.remove('hidden')
+        } else {
+            banner.classList.add('hidden')
+            warnText.innerHTML = ''
+        }
+    }
+
+    const personaEl = document.getElementById('outreach-target-persona')
+    if (personaEl) personaEl.textContent = data.target_persona || 'Belirtilmedi.'
+
+    const hookEl = document.getElementById('outreach-key-hook')
+    if (hookEl) hookEl.textContent = data.key_hook || 'Belirtilmedi.'
+
+    const noteText = data.linkedin_note || ''
+    const noteEl = document.getElementById('outreach-linkedin-note')
+    if (noteEl) noteEl.textContent = noteText || 'Oluşturulamadı.'
+
+    const counterEl = document.getElementById('outreach-note-counter')
+    if (counterEl) {
+        const len = noteText.length
+        counterEl.textContent = `${len} / 300`
+        if (len > 300) {
+            counterEl.className = 'px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] text-rose-300'
+        } else {
+            counterEl.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
+        }
+    }
+
+    const dmEl = document.getElementById('outreach-linkedin-dm')
+    if (dmEl) dmEl.textContent = data.linkedin_dm || 'Oluşturulamadı.'
+
+    const subjEl = document.getElementById('outreach-email-subject')
+    if (subjEl) subjEl.textContent = data.cold_email_subject || ''
+
+    const bodyEl = document.getElementById('outreach-email-body')
+    if (bodyEl) bodyEl.textContent = data.cold_email_body || 'Oluşturulamadı.'
+
+    const followUpEl = document.getElementById('outreach-follow-up')
+    if (followUpEl) followUpEl.textContent = data.follow_up_message || 'Oluşturulamadı.'
+}
+
 function switchTailorTab(tab) {
     if (tab === 'interview' && !currentInterviewData) {
         generateInterviewPrep(false, true)
         return
     }
-    if (tab !== 'interview' && !currentTailorData) {
+    if (tab === 'outreach' && !currentOutreachData) {
+        generateColdOutreach(false, true)
+        return
+    }
+    if (tab !== 'interview' && tab !== 'outreach' && !currentTailorData) {
         generateTailoredAssets(false, tab)
         return
     }
@@ -908,20 +1100,25 @@ function getCopyLabelForTab(tab) {
     if (tab === 'letter') return 'Ön Yazıyı Kopyala'
     if (tab === 'cv') return 'CV Maddelerini Kopyala'
     if (tab === 'interview') return 'Mülakat Kitini Kopyala'
+    if (tab === 'outreach') return 'Outreach Kitini Kopyala'
     return 'Kelimeleri Kopyala'
 }
 
 function renderTabView(tab) {
     activeTailorTab = tab
-    const tabs = ['letter', 'cv', 'keywords', 'interview']
+    const tabs = ['letter', 'cv', 'keywords', 'interview', 'outreach']
     tabs.forEach(t => {
         const btn = document.getElementById(`tab-btn-${t}`)
         const content = document.getElementById(`tailor-content-${t}`)
         if (btn && content) {
             if (t === tab) {
-                btn.className = t === 'interview'
-                    ? 'px-3 py-1.5 rounded-lg font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/50 transition whitespace-nowrap flex items-center gap-1'
-                    : 'px-3 py-1.5 rounded-lg font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition whitespace-nowrap'
+                if (t === 'interview') {
+                    btn.className = 'px-3 py-1.5 rounded-lg font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/50 transition whitespace-nowrap flex items-center gap-1'
+                } else if (t === 'outreach') {
+                    btn.className = 'px-3 py-1.5 rounded-lg font-semibold bg-emerald-500/25 text-emerald-300 border border-emerald-500/50 transition whitespace-nowrap flex items-center gap-1'
+                } else {
+                    btn.className = 'px-3 py-1.5 rounded-lg font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition whitespace-nowrap'
+                }
                 content.classList.remove('hidden')
             } else {
                 btn.className = 'px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-dark-text transition whitespace-nowrap flex items-center gap-1'
@@ -932,9 +1129,11 @@ function renderTabView(tab) {
 
     const cacheBadge = document.getElementById('tailor-cache-badge')
     if (cacheBadge) {
-        const isCached = tab === 'interview'
-            ? (currentInterviewData && currentInterviewData.cached)
-            : (currentTailorData && currentTailorData.cached)
+        let isCached = false
+        if (tab === 'interview') isCached = !!(currentInterviewData && currentInterviewData.cached)
+        else if (tab === 'outreach') isCached = !!(currentOutreachData && currentOutreachData.cached)
+        else isCached = !!(currentTailorData && currentTailorData.cached)
+
         if (isCached) cacheBadge.classList.remove('hidden')
         else cacheBadge.classList.add('hidden')
     }
@@ -962,6 +1161,14 @@ async function copyActiveTailorTab() {
                      `3 TEKNİK MÜLAKAT SORUSU & CEVAP REHBERİ:\n${techText}\n\n` +
                      `2 DAVRANIŞSAL (STAR) SORU REHBERİ:\n${starText}\n\n` +
                      `MÜLAKATÇIYA SORULACAK SORULAR:\n${revText}`
+    } else if (activeTailorTab === 'outreach') {
+        if (!currentOutreachData) return
+        textToCopy = `TARGET PERSONA:\n${currentOutreachData.target_persona || ''}\n\n` +
+                     `KEY HOOK:\n${currentOutreachData.key_hook || ''}\n\n` +
+                     `LINKEDIN CONNECTION NOTE:\n${currentOutreachData.linkedin_note || ''}\n\n` +
+                     `LINKEDIN DM:\n${currentOutreachData.linkedin_dm || ''}\n\n` +
+                     `COLD EMAIL:\nSubject: ${currentOutreachData.cold_email_subject || ''}\n\n${currentOutreachData.cold_email_body || ''}\n\n` +
+                     `FOLLOW-UP MESSAGE:\n${currentOutreachData.follow_up_message || ''}`
     } else {
         if (!currentTailorData) return
         if (activeTailorTab === 'letter') {
@@ -1002,6 +1209,40 @@ async function copyActiveTailorTab() {
     }
 }
 
+async function copyOutreachField(field, btnEl) {
+    if (!currentOutreachData) return
+    let text = ''
+    if (field === 'note') {
+        text = currentOutreachData.linkedin_note || ''
+    } else if (field === 'dm') {
+        text = currentOutreachData.linkedin_dm || ''
+    } else if (field === 'email') {
+        const subj = currentOutreachData.cold_email_subject || ''
+        const body = currentOutreachData.cold_email_body || ''
+        text = subj ? `Subject: ${subj}\n\n${body}` : body
+    } else if (field === 'followup') {
+        text = currentOutreachData.follow_up_message || ''
+    }
+
+    if (!text) {
+        toast('Kopyalanacak içerik bulunamadı', 'error')
+        return
+    }
+
+    try {
+        await navigator.clipboard.writeText(text)
+        if (btnEl) {
+            const orig = btnEl.textContent
+            btnEl.textContent = '✓ Kopyalandı'
+            setTimeout(() => { btnEl.textContent = orig }, 1500)
+        }
+        toast('Metin panoya kopyalandı!', 'success')
+    } catch (err) {
+        console.error('Clipboard error:', err)
+        toast('Panoya kopyalanamadı, lütfen metni seçip kopyalayın', 'error')
+    }
+}
+
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
         closeDetailModal()
@@ -1032,7 +1273,7 @@ async function deleteSingleJob(id) {
         toast('İlan başarıyla silindi', 'success')
     } catch (err) {
         console.error('Silme başarısız:', err)
-        toast('İlan silinemedi', 'error')
+        toast(`İlan silinemedi: ${err.message}`, 'error')
         load(false)
     }
 }
@@ -1058,7 +1299,7 @@ async function executeClearAll() {
         toast('Tüm ilanlar başarıyla temizlendi', 'success')
     } catch (err) {
         console.error('Tümü temizlenemedi:', err)
-        toast('Tümünü temizleme başarısız oldu', 'error')
+        toast(`Tümünü temizleme başarısız oldu: ${err.message}`, 'error')
     }
 }
 

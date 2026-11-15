@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,5 +59,77 @@ func TestListJobColumnsTruncatesDescription(t *testing.T) {
 	}
 	if !strings.Contains(baseJobColumns, "COALESCE(description, '')") || strings.Contains(baseJobColumns, "left(") {
 		t.Fatal("tek ilan sorgusu tam açıklamayı döndürmeli")
+	}
+}
+
+func TestBaseJobColumnsIncludesColdOutreach(t *testing.T) {
+	if !strings.Contains(baseJobColumns, "has_cold_outreach") {
+		t.Fatalf("baseJobColumns must select has_cold_outreach: %s", baseJobColumns)
+	}
+}
+
+func TestColdOutreachResponseDTOJSONContract(t *testing.T) {
+	dto := ColdOutreachResponseDTO{
+		JobID:            "123e4567-e89b-12d3-a456-426614174000",
+		TargetPersona:    "Engineering Manager",
+		KeyHook:          "Go + Redis Streams",
+		LinkedInNote:     "Hi, connecting regarding the Go role.",
+		LinkedInDM:       "Thanks for connecting!",
+		ColdEmailSubject: "Backend Engineer — Go",
+		ColdEmailBody:    "Hi, I built Go services.",
+		FollowUpMessage:  "Following up on my note.",
+		Warnings:         []string{},
+		Cached:           false,
+	}
+
+	raw, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+
+	requiredKeys := []string{
+		"job_id", "target_persona", "key_hook", "linkedin_note",
+		"linkedin_dm", "cold_email_subject", "cold_email_body",
+		"follow_up_message", "warnings", "cached",
+	}
+	for _, k := range requiredKeys {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing expected JSON key %q in ColdOutreachResponseDTO", k)
+		}
+	}
+
+	jobRaw, err := json.Marshal(JobDTO{HasColdOutreach: true})
+	if err != nil {
+		t.Fatalf("marshal JobDTO failed: %v", err)
+	}
+	if !strings.Contains(string(jobRaw), `"has_cold_outreach":true`) {
+		t.Fatalf("expected has_cold_outreach in JobDTO JSON, got: %s", string(jobRaw))
+	}
+}
+
+func TestColdOutreachRoute_InvalidIDAndLock(t *testing.T) {
+	h := NewHandlers(nil, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/jobs/{id}/outreach", h.ColdOutreachJob)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/not-a-uuid/outreach", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid uuid on outreach route, got %d", rec.Code)
+	}
+
+	id := "123e4567-e89b-12d3-a456-426614174000"
+	release, ok := h.acquire("outreach:" + id)
+	if !ok {
+		t.Fatalf("expected first acquire to succeed")
+	}
+	defer release()
+	if _, ok2 := h.acquire("outreach:" + id); ok2 {
+		t.Fatalf("expected concurrent acquire for same outreach job to fail")
 	}
 }

@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 
 from scraper.models.job import Job
 from scraper.sources.base import BaseSource
-from scraper.sources.filters import is_tech_title
+from scraper.sources.filters import is_rejected_title, is_target_location, is_tech_title
 
 logger = logging.getLogger("scraper.arbeitnow")
 
@@ -43,63 +43,83 @@ class ArbeitnowSource(BaseSource):
     def fetch(self, keywords: list[str], location: str) -> list[Job]:
         logger.info("fetching Arbeitnow EU tech jobs...")
         jobs: list[Job] = []
+        seen_ids: set[str] = set()
+        max_pages = max(1, int(self.cfg.get("max_pages", 3)))
+        next_url: str | None = self.API_URL
 
         try:
-            r = self.session.get(self.API_URL, timeout=15)
-            if r.status_code != 200:
-                logger.warning("arbeitnow returned status %d", r.status_code)
-                return jobs
+            for page in range(1, max_pages + 1):
+                if not next_url:
+                    break
 
-            data = r.json()
-            items = data.get("data", [])
+                r = self.session.get(next_url, timeout=15)
+                if r.status_code != 200:
+                    logger.warning("arbeitnow returned status %d on page %d", r.status_code, page)
+                    break
 
-            # Ortak filtre (scraper/sources/filters.py) — Go cheap filter ile uyumlu tutulur.
-            for item in items:
-                title = item.get("title", "").strip()
-                company = item.get("company_name", "").strip()
-                job_url = item.get("url", "")
-                slug = item.get("slug", "")
-                loc = item.get("location", "")
-                remote = item.get("remote", False)
-                visa = item.get("visa_sponsorship", False)
-                desc = clean_html(item.get("description", ""))
-                posted_at = item.get("created_at")
-                tags = [str(t).lower() for t in item.get("tags", [])]
+                data = r.json()
+                items = data.get("data", [])
+                if not items:
+                    break
 
-                if not title or not job_url:
-                    continue
+                # Ortak filtre (scraper/sources/filters.py) — Go cheap filter ile uyumlu tutulur.
+                for item in items:
+                    title = item.get("title", "").strip()
+                    company = item.get("company_name", "").strip()
+                    job_url = item.get("url", "")
+                    slug = item.get("slug", "")
+                    loc = (item.get("location") or "").strip()
+                    remote = item.get("remote", False)
+                    visa = item.get("visa_sponsorship", False)
+                    desc = clean_html(item.get("description", ""))
+                    posted_at = item.get("created_at")
+                    tags = [str(t).lower() for t in item.get("tags", [])]
 
-                # Yalnızca teknoloji/yazılım/mühendislik odaklı pozisyonları kabul et
-                combined_text = f"{title.lower()} {' '.join(tags)}"
-                if not is_tech_title(combined_text, desc):
-                    continue
+                    if not title or not job_url:
+                        continue
 
-                if remote and not loc:
-                    loc = "Remote (EU)"
-                elif remote and loc:
-                    loc = f"{loc} (Remote)"
+                    external_id = f"an:{slug}" if slug else f"an:{job_url}"
+                    if external_id in seen_ids:
+                        continue
 
-                # Eğer vize sponsorluğu varsa açıklamaya veya konuma not düş
-                if visa:
-                    loc = f"{loc} [Visa Sponsored]"
+                    # Yalnızca teknoloji/yazılım/mühendislik odaklı pozisyonları kabul et
+                    combined_text = f"{title.lower()} {' '.join(tags)}"
+                    if is_rejected_title(title) or not is_tech_title(combined_text, desc):
+                        continue
 
-                posted_str = None
-                if posted_at:
-                    try:
-                        posted_str = datetime.fromtimestamp(int(posted_at), tz=timezone.utc).isoformat()
-                    except Exception:
-                        posted_str = str(posted_at)
+                    if remote and not loc:
+                        loc = "Remote (EU)"
+                    elif remote and loc:
+                        loc = f"{loc} (Remote)"
 
-                jobs.append(Job(
-                    source="arbeitnow",
-                    external_id=f"an:{slug}",
-                    url=job_url,
-                    title=title,
-                    company=company,
-                    location=loc,
-                    description=desc,
-                    posted_at=posted_str,
-                ))
+                    if not is_target_location(loc):
+                        continue
+
+                    # Eğer vize sponsorluğu varsa açıklamaya veya konuma not düş
+                    if visa:
+                        loc = f"{loc} [Visa Sponsored]"
+
+                    posted_str = None
+                    if posted_at:
+                        try:
+                            posted_str = datetime.fromtimestamp(int(posted_at), tz=timezone.utc).isoformat()
+                        except Exception:
+                            posted_str = str(posted_at)
+
+                    seen_ids.add(external_id)
+                    jobs.append(Job(
+                        source="arbeitnow",
+                        external_id=external_id,
+                        url=job_url,
+                        title=title,
+                        company=company,
+                        location=loc,
+                        description=desc,
+                        posted_at=posted_str,
+                    ))
+
+                links = data.get("links") or {}
+                next_url = links.get("next") if isinstance(links, dict) else None
 
             logger.info("arbeitnow fetched %d jobs", len(jobs))
         except Exception as e:

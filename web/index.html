@@ -463,6 +463,9 @@
                         <button id="tab-btn-interview" onclick="openInterviewPrepTab()" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-purple-300 transition whitespace-nowrap flex items-center gap-1">
                             <span>🎤 Mülakat Hazırlık (3 Teknik + 2 STAR)</span>
                         </button>
+                        <button id="tab-btn-outreach" onclick="openOutreachTab()" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-emerald-300 transition whitespace-nowrap flex items-center gap-1">
+                            <span>✉️ Cold Outreach</span>
+                        </button>
                     </div>
 
                     <!-- Loading State -->
@@ -552,6 +555,85 @@
                             <ul id="interview-reverse-list" class="list-disc list-inside space-y-1.5 p-3 rounded-lg bg-black/30 border border-dark-border text-xs text-slate-200 leading-normal"></ul>
                         </div>
                     </div>
+
+                    <!-- Content: Tab 5 (Cold Outreach) -->
+                    <div id="tailor-content-outreach" class="hidden space-y-3.5 max-h-96 overflow-y-auto pr-1">
+                        <div id="outreach-warning-banner" class="hidden p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
+                            <span class="text-base">⚠️</span>
+                            <div class="space-y-1">
+                                <span class="font-bold">Outreach Uyarısı:</span>
+                                <div id="outreach-warning-text" class="text-[11px] text-amber-200/90 leading-relaxed"></div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1">
+                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1">
+                                    <span>🎯</span> Hedef Kişi (Target Persona)
+                                </div>
+                                <div id="outreach-target-persona" class="text-xs text-slate-200 leading-relaxed"></div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-1">
+                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1">
+                                    <span>🪝</span> Ana Kanca (Key Hook)
+                                </div>
+                                <div id="outreach-key-hook" class="text-xs text-slate-200 leading-relaxed"></div>
+                            </div>
+                        </div>
+
+                        <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1.5">
+                                    <span>🔗</span> LinkedIn Bağlantı Notu (Connection Note)
+                                    <span id="outreach-note-counter" class="px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400">0 / 300</span>
+                                </div>
+                                <button onclick="copyOutreachField('note', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
+                                    📋 Kopyala
+                                </button>
+                            </div>
+                            <div id="outreach-linkedin-note" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                        </div>
+
+                        <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="font-semibold text-indigo-400 text-[11px] flex items-center gap-1">
+                                    <span>💬</span> LinkedIn DM
+                                </div>
+                                <button onclick="copyOutreachField('dm', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
+                                    📋 Kopyala
+                                </button>
+                            </div>
+                            <div id="outreach-linkedin-dm" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                        </div>
+
+                        <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1">
+                                    <span>📧</span> Cold Email
+                                </div>
+                                <button onclick="copyOutreachField('email', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
+                                    📋 Kopyala
+                                </button>
+                            </div>
+                            <div class="text-xs text-slate-300 bg-dark-surface/70 border border-dark-border rounded-lg px-2.5 py-1.5">
+                                <span class="font-semibold text-dark-textMuted">Konu:</span>
+                                <span id="outreach-email-subject" class="text-slate-100 select-all"></span>
+                            </div>
+                            <div id="outreach-email-body" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                        </div>
+
+                        <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="font-semibold text-amber-400 text-[11px] flex items-center gap-1">
+                                    <span>🔁</span> Takip Mesajı (Follow-up)
+                                </div>
+                                <button onclick="copyOutreachField('followup', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
+                                    📋 Kopyala
+                                </button>
+                            </div>
+                            <div id="outreach-follow-up" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Full Job Description -->
@@ -584,6 +666,10 @@
                     <button id="modal-interview-btn" onclick="openInterviewPrepTab()" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 transition flex items-center gap-1.5">
                         <span>🎤</span>
                         <span id="modal-interview-btn-text">Mülakat Kiti</span>
+                    </button>
+                    <button id="modal-outreach-btn" onclick="openOutreachTab()" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5">
+                        <span>✉️</span>
+                        <span id="modal-outreach-btn-text">Cold Outreach</span>
                     </button>
                     <button id="modal-tailor-btn" onclick="generateTailoredAssets()" class="px-4 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-black transition shadow-lg shadow-cyan-500/20 flex items-center gap-1.5">
                         <span>✨</span>

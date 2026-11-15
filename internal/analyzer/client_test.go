@@ -640,3 +640,335 @@ func TestParseScoreResponse_PrimaryStackMismatchCapsCSharpDotNet(t *testing.T) {
 		})
 	}
 }
+
+func TestParseScoreResponse_PreservesValidArchitecturalAndPriorityBonus(t *testing.T) {
+	cases := []struct {
+		name       string
+		raw        string
+		wantScore  float64
+		wantAction string
+	}{
+		{
+			name: "preserves +0.8 architectural + priority company bonus",
+			raw: `{
+				"reasoning": "Strong Distributed Systems Go fit at priority company.",
+				"role_family": "primary",
+				"skill_overlap": ["Go", "Redis", "Docker"],
+				"missing_skills": [],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.8, "seniority_fit": 1.8, "domain_fit": 1.1, "location_fit": 0.9},
+				"match_score": 8.4,
+				"action": "apply"
+			}`,
+			wantScore:  8.4,
+			wantAction: "apply",
+		},
+		{
+			name: "preserves exact +0.9 boundary bonus without float precision loss",
+			raw: `{
+				"reasoning": "Strong Architectural Match and Priority Company Bonus applied.",
+				"role_family": "primary",
+				"skill_overlap": ["Go", "Python", "AWS"],
+				"missing_skills": [],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.8, "seniority_fit": 1.8, "domain_fit": 1.1, "location_fit": 0.9},
+				"match_score": 8.5,
+				"action": "apply"
+			}`,
+			wantScore:  8.5,
+			wantAction: "apply",
+		},
+		{
+			name: "rejects excessive bonus > 0.9 and falls back to breakdown sum",
+			raw: `{
+				"reasoning": "Good fit.",
+				"role_family": "primary",
+				"skill_overlap": ["Go"],
+				"missing_skills": [],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.2, "seniority_fit": 1.7, "domain_fit": 0.9, "location_fit": 0.7},
+				"match_score": 7.8,
+				"action": "apply"
+			}`,
+			wantScore:  6.5,
+			wantAction: "watch",
+		},
+		{
+			name: "rejects bonus when LocationFit <= 0.5 (Tier-3 market)",
+			raw: `{
+				"reasoning": "Istanbul role with bonus attempt.",
+				"role_family": "primary",
+				"skill_overlap": ["Go", "Python"],
+				"missing_skills": [],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.7, "seniority_fit": 1.8, "domain_fit": 1.0, "location_fit": 0.5},
+				"match_score": 7.5,
+				"action": "apply"
+			}`,
+			wantScore:  7.0,
+			wantAction: "apply",
+		},
+		{
+			name: "rejects bonus when SeniorityFit < 1.7",
+			raw: `{
+				"reasoning": "Mid-level role.",
+				"role_family": "primary",
+				"skill_overlap": ["Go", "Docker"],
+				"missing_skills": [],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.6, "seniority_fit": 1.5, "domain_fit": 1.0, "location_fit": 0.8},
+				"match_score": 7.4,
+				"action": "apply"
+			}`,
+			wantScore:  6.9,
+			wantAction: "watch",
+		},
+		{
+			name: "rejects bonus when TechFit < 3.0",
+			raw: `{
+				"reasoning": "Adjacent tech stack.",
+				"role_family": "secondary",
+				"skill_overlap": ["SQL"],
+				"missing_skills": ["Spark"],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 2.8, "seniority_fit": 1.8, "domain_fit": 1.1, "location_fit": 0.9},
+				"match_score": 7.1,
+				"action": "apply"
+			}`,
+			wantScore:  6.6,
+			wantAction: "watch",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := parseScoreResponse(tc.raw)
+			if err != nil {
+				t.Fatalf("parseScoreResponse failed: %v", err)
+			}
+			if res.MatchScore != tc.wantScore {
+				t.Errorf("expected MatchScore %v, got %v", tc.wantScore, res.MatchScore)
+			}
+			if res.Action != tc.wantAction {
+				t.Errorf("expected Action %q, got %q", tc.wantAction, res.Action)
+			}
+		})
+	}
+}
+
+func TestParseScoreResponse_PrimaryStackMismatchExtendedAndNoFalsePositives(t *testing.T) {
+	mismatchCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "PHP and Laravel in missing_skills",
+			raw: `{
+				"reasoning": "Backend role using PHP and Laravel.",
+				"role_family": "primary",
+				"skill_overlap": ["SQL", "Docker"],
+				"missing_skills": ["PHP", "Laravel"],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 4.0, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 8.1,
+				"action": "apply"
+			}`,
+		},
+		{
+			name: "Ruby on Rails primary stack in red_flags",
+			raw: `{
+				"reasoning": "Backend Ruby on Rails role.",
+				"role_family": "primary",
+				"skill_overlap": ["PostgreSQL", "Docker"],
+				"missing_skills": [],
+				"red_flags": ["Primary stack is Ruby on Rails"],
+				"score_breakdown": {"tech_fit": 3.9, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 8.0,
+				"action": "apply"
+			}`,
+		},
+		{
+			name: "Flutter and Dart in missing_skills",
+			raw: `{
+				"reasoning": "Cross-platform mobile role.",
+				"role_family": "primary",
+				"skill_overlap": ["REST APIs"],
+				"missing_skills": ["Flutter", "Dart"],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 3.8, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 7.9,
+				"action": "apply"
+			}`,
+		},
+		{
+			name: "Swift/iOS stack in red_flags",
+			raw: `{
+				"reasoning": "Mobile iOS engineering role.",
+				"role_family": "primary",
+				"skill_overlap": ["Git"],
+				"missing_skills": [],
+				"red_flags": ["Requires Swift/iOS mobile stack"],
+				"score_breakdown": {"tech_fit": 3.7, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 7.8,
+				"action": "apply"
+			}`,
+		},
+		{
+			name: "Kotlin and Android in missing_skills",
+			raw: `{
+				"reasoning": "Android developer role.",
+				"role_family": "primary",
+				"skill_overlap": ["Java"],
+				"missing_skills": ["Kotlin", "Android"],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 4.1, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 8.2,
+				"action": "apply"
+			}`,
+		},
+	}
+
+	for _, tc := range mismatchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := parseScoreResponse(tc.raw)
+			if err != nil {
+				t.Fatalf("parseScoreResponse failed: %v", err)
+			}
+			if res.ScoreBreakdown.TechFit != 2.6 {
+				t.Errorf("expected TechFit capped at 2.6, got %v", res.ScoreBreakdown.TechFit)
+			}
+			if res.MatchScore != 6.7 {
+				t.Errorf("expected MatchScore synced to 6.7, got %v", res.MatchScore)
+			}
+			if res.Action != "watch" {
+				t.Errorf("expected Action %q, got %q", "watch", res.Action)
+			}
+		})
+	}
+
+	safeCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "Kotlin is a nice to have in red_flags and optional in missing_skills",
+			raw: `{
+				"reasoning": "Strong Java Spring Boot backend role.",
+				"role_family": "primary",
+				"skill_overlap": ["Java", "Spring Boot", "PostgreSQL"],
+				"missing_skills": ["Kotlin (optional)"],
+				"red_flags": ["Kotlin is a nice to have"],
+				"score_breakdown": {"tech_fit": 4.2, "seniority_fit": 2.1, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 8.4,
+				"action": "apply"
+			}`,
+		},
+		{
+			name: "Kotlin bare in missing_skills when reasoning notes nice to have",
+			raw: `{
+				"reasoning": "Strong Java Spring Boot backend role; Kotlin is a nice to have.",
+				"role_family": "primary",
+				"skill_overlap": ["Java", "Spring Boot", "Docker"],
+				"missing_skills": ["Kotlin"],
+				"red_flags": [],
+				"score_breakdown": {"tech_fit": 4.2, "seniority_fit": 2.1, "domain_fit": 1.2, "location_fit": 0.9},
+				"match_score": 8.4,
+				"action": "apply"
+			}`,
+		},
+	}
+
+	for _, tc := range safeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := parseScoreResponse(tc.raw)
+			if err != nil {
+				t.Fatalf("parseScoreResponse failed: %v", err)
+			}
+			if res.ScoreBreakdown.TechFit != 4.2 {
+				t.Errorf("expected TechFit NOT capped (4.2), got %v", res.ScoreBreakdown.TechFit)
+			}
+			if res.MatchScore != 8.4 || res.Action != "apply" {
+				t.Errorf("expected 8.4/apply, got %v/%q", res.MatchScore, res.Action)
+			}
+		})
+	}
+}
+
+func TestPromptBuilder_UsesGenderNeutralPronouns(t *testing.T) {
+	pb := NewPromptBuilder(nil)
+	pb.SetFeedback("Applied to Go backend roles.")
+	prompt := pb.Build("Junior Go Engineer", "Acme", "Brussels", "Go and Docker")
+	if strings.Contains(prompt, "using his real") || strings.Contains(prompt, "across his 4") {
+		t.Errorf("expected gender-neutral pronouns in prompt, found gendered 'his'")
+	}
+	if !strings.Contains(prompt, "using their real past decisions") || !strings.Contains(prompt, "across their 4 core target pillars") {
+		t.Errorf("expected 'their' pronouns in prompt")
+	}
+}
+
+func TestTailorAndInterview_RetryNextEndpointOnMalformedJSON(t *testing.T) {
+	t.Run("GenerateTailoredAssets retries second endpoint", func(t *testing.T) {
+		var calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			if calls == 1 {
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"broken json"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"cover_letter\":\"I built Go services.\",\"tailored_summary\":\"Backend engineer.\",\"tailored_experience_bullets\":[\"Built API\"],\"tailored_project_bullets\":[\"Built queue\"],\"skills_highlight\":[\"Go\"],\"ats_keywords\":[\"Go\"]}"}}]}`))
+		}))
+		defer srv.Close()
+
+		svc := &TailorService{
+			client: &LLMClient{
+				endpoints: []providerEndpoint{
+					{provider: ProviderGroq, apiKey: "k1", model: "m1", baseURL: srv.URL, label: "ep1"},
+					{provider: ProviderGroq, apiKey: "k2", model: "m2", baseURL: srv.URL, label: "ep2"},
+				},
+				client: &http.Client{Timeout: 2 * time.Second},
+			},
+		}
+
+		res, err := svc.GenerateTailoredAssets(context.Background(), "Go Engineer", "Acme", "Brussels", "Go services")
+		if err != nil {
+			t.Fatalf("expected GenerateTailoredAssets to recover on second endpoint, got: %v", err)
+		}
+		if res.CoverLetter != "I built Go services." || calls != 2 {
+			t.Errorf("unexpected result or call count (%d): %+v", calls, res)
+		}
+	})
+
+	t.Run("GenerateInterviewPrep retries second endpoint and validates RoleFocusSummary", func(t *testing.T) {
+		var calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			if calls == 1 {
+				// Empty role_focus_summary triggers validation retry on next endpoint
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\"]}"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"Odak Go mikroservisleri.\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\"]}"}}]}`))
+		}))
+		defer srv.Close()
+
+		svc := &TailorService{
+			client: &LLMClient{
+				endpoints: []providerEndpoint{
+					{provider: ProviderGroq, apiKey: "k1", model: "m1", baseURL: srv.URL, label: "ep1"},
+					{provider: ProviderGroq, apiKey: "k2", model: "m2", baseURL: srv.URL, label: "ep2"},
+				},
+				client: &http.Client{Timeout: 2 * time.Second},
+			},
+		}
+
+		res, err := svc.GenerateInterviewPrep(context.Background(), "Go Engineer", "Acme", "Brussels", "Go services")
+		if err != nil {
+			t.Fatalf("expected GenerateInterviewPrep to recover on second endpoint, got: %v", err)
+		}
+		if res.RoleFocusSummary != "Odak Go mikroservisleri." || calls != 2 {
+			t.Errorf("unexpected result or call count (%d): %+v", calls, res)
+		}
+	})
+}

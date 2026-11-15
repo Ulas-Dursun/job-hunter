@@ -88,6 +88,7 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS tailored_cv JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS interview_prep JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS score_breakdown JSONB;
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cold_outreach JSONB;
 	`)
 	return err
 }
@@ -123,6 +124,7 @@ func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) {
 		  AND cover_letter IS NULL
 		  AND tailored_cv IS NULL
 		  AND interview_prep IS NULL
+		  AND cold_outreach IS NULL
 		  AND (
 			((match_score IS NULL OR match_score < 6.0) AND scraped_at < NOW() - INTERVAL '14 days')
 			OR

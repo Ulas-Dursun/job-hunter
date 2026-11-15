@@ -16,7 +16,12 @@ from jobspy import scrape_jobs
 
 from scraper.models.job import Job
 from scraper.sources.base import BaseSource
-from scraper.sources.filters import has_word
+from scraper.sources.filters import (
+    has_word,
+    is_rejected_title,
+    is_target_location,
+    is_tech_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +206,12 @@ class JobSpySource(BaseSource):
         description = str(row.get("description") or "").strip()
         if description == "nan":
             description = ""
+
+        # Redis'e basmadan önce ilgisiz başlık ve hedef dışı lokasyonları ön filtrele
+        if is_rejected_title(title) or not is_tech_title(title, description):
+            return None
+        if not is_target_location(location):
+            return None
 
         posted_at = None
         date_posted = row.get("date_posted")
