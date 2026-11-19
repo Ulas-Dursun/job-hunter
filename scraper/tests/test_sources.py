@@ -75,12 +75,15 @@ _install_optional_stubs()
 
 from scraper.main import filter_sources_by_arg  # noqa: E402
 from scraper.models.job import Job  # noqa: E402
+from scraper.publisher.redis_producer import RedisProducer  # noqa: E402
 from scraper.sources.arbeitnow_source import ArbeitnowSource  # noqa: E402
 from scraper.sources.ats_source import ATSSource, is_allowed_location  # noqa: E402
+from scraper.sources.coderspace_source import CoderspaceSource  # noqa: E402
 from scraper.sources.eurocontrol_source import EurocontrolSource  # noqa: E402
 from scraper.sources.filters import is_target_location, is_tech_title  # noqa: E402
 from scraper.sources.jobspy_source import JobSpySource, resolve_indeed_country  # noqa: E402
 from scraper.sources.kariyer_source import KariyerNetSource  # noqa: E402
+from scraper.sources.techcareer_source import TechcareerSource  # noqa: E402
 
 
 class TestPhase2ASources(unittest.TestCase):
@@ -549,6 +552,310 @@ class TestPhase2BSources(unittest.TestCase):
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual([j.external_id for j in jobs], ["an:go-be-1", "an:remote-eu-2"])
         self.assertEqual(jobs[1].location, "Remote (EU)")
+
+
+class TestPhaseBSources(unittest.TestCase):
+    def test_smart_truncate_preserved_in_jobspy_kariyer_coderspace(self):
+        tail_marker = "Requirements: Fluent Dutch and 5+ years required"
+        long_text = ("A" * 4200) + " " + tail_marker
+
+        # 1) JobSpySource._row_to_job 4000'de erken kesmemeli -> to_redis_fields sondaki gereksinimi korumalı
+        js_src = JobSpySource({})
+        job = js_src._row_to_job({
+            "title": "Backend Engineer",
+            "company": "Acme EU",
+            "job_url": "https://example.com/jobs/long-1",
+            "site": "linkedin",
+            "id": "long-1",
+            "location": "Brussels, Belgium",
+            "description": long_text,
+            "date_posted": None,
+        })
+        self.assertIsNotNone(job)
+        self.assertGreater(len(job.description), 4000)
+        self.assertTrue(job.to_redis_fields()["description"].endswith(tail_marker))
+
+        # 2) KariyerNetSource._fetch_detail_description 4000'de erken kesmemeli
+        ks_src = KariyerNetSource({})
+        ks_resp = MagicMock(status_code=200, text=f'<div class="job-detail-qualifications">{long_text}</div>')
+        with patch.object(ks_src, "_http_get", return_value=ks_resp):
+            ks_desc = ks_src._fetch_detail_description("https://www.kariyer.net/is-ilani/test-123")
+        self.assertGreater(len(ks_desc), 4000)
+        ks_job = Job(
+            source="kariyer_net",
+            external_id="kariyer_123",
+            url="https://www.kariyer.net/is-ilani/test-123",
+            title="Yazılım Mühendisi",
+            company="TestCo",
+            description=ks_desc,
+        )
+        self.assertTrue(ks_job.to_redis_fields()["description"].endswith(tail_marker))
+
+        # 3) CoderspaceSource._fetch_program_detail 4000'de erken kesmemeli
+        cs_src = CoderspaceSource({})
+        cs_html = f"<html><body><h1>Acme Backend Bootcamp</h1><main>Python SQL {long_text}</main></body></html>"
+        cs_resp = MagicMock(status_code=200, text=cs_html)
+        with patch.object(cs_src.session, "get", return_value=cs_resp):
+            cs_job = cs_src._fetch_program_detail("acme-bootcamp", "https://coderspace.io/etkinlikler/acme-bootcamp/")
+        self.assertIsNotNone(cs_job)
+        self.assertGreater(len(cs_job.description), 4000)
+        self.assertTrue(cs_job.to_redis_fields()["description"].endswith(tail_marker))
+
+    def test_jobspy_tr_only_guard_and_turkish_i_primary_location(self):
+        src = JobSpySource({
+            "locations": ["Brussels, Belgium", "İstanbul, Türkiye"],
+            "secondary_keywords_limit": 1,
+            "country_indeed": "Turkey",
+        })
+        self.assertTrue(src._is_primary_location("İstanbul, Türkiye"))
+        self.assertTrue(src._is_primary_location("i\u0307stanbul, turkey"))
+
+        queried = []
+
+        def _fake_fetch_kw(keyword, location):
+            queried.append((location, keyword))
+            return []
+
+        keywords = ["software engineer", "iş zekası analisti", "veri analisti", "İŞ ZEKASI UZMANI"]
+        with patch.object(src, "_fetch_keyword", side_effect=_fake_fetch_kw), patch(
+            "scraper.sources.jobspy_source.time.sleep"
+        ):
+            src.fetch(keywords, "Brussels, Belgium")
+
+        brussels_kws = [kw for loc, kw in queried if loc == "Brussels, Belgium"]
+        istanbul_kws = [kw for loc, kw in queried if loc == "İstanbul, Türkiye"]
+        self.assertEqual(brussels_kws, ["software engineer"])
+        self.assertEqual(istanbul_kws, keywords)
+
+    def test_jobspy_circuit_breaker_isolates_blocked_site_and_stops_when_all_open(self):
+        class _FakeDF:
+            def __init__(self, rows):
+                self._rows = rows
+                self.empty = len(rows) == 0
+
+            def iterrows(self):
+                for idx, row in enumerate(self._rows):
+                    yield idx, row
+
+        src = JobSpySource({
+            "locations": ["Brussels, Belgium", "Istanbul, Turkey"],
+            "circuit_breaker_threshold": 3,
+            "circuit_breaker_cooldown_seconds": 600,
+            "circuit_breaker_base_backoff": 2.0,
+            "country_indeed": "Turkey",
+        })
+        calls = []
+
+        def _fake_scrape_jobs(**kwargs):
+            site = kwargs["site_name"][0]
+            calls.append((site, kwargs["location"], kwargs["search_term"]))
+            if site == "linkedin":
+                raise RuntimeError("429 Too Many Requests")
+            return _FakeDF([
+                {
+                    "title": "Backend Engineer",
+                    "company": "Acme",
+                    "job_url": f"https://indeed.com/viewjob?jk={len(calls)}",
+                    "site": "indeed",
+                    "id": f"in-{len(calls)}",
+                    "location": kwargs["location"],
+                    "description": "Python Go SQL",
+                    "date_posted": None,
+                }
+            ])
+
+        with patch("scraper.sources.jobspy_source.scrape_jobs", side_effect=_fake_scrape_jobs), patch(
+            "scraper.sources.jobspy_source.time.sleep"
+        ) as mock_sleep:
+            jobs = src.fetch(["kw1", "kw2", "kw3", "kw4"], "Brussels, Belgium")
+
+        linkedin_calls = [c for c in calls if c[0] == "linkedin"]
+        indeed_calls = [c for c in calls if c[0] == "indeed"]
+        # LinkedIn 3 ardışık 429 sonrası devre kesici açılmalı -> 8 sorgunun sadece ilk 3'ünde çağrılmalı
+        self.assertEqual(len(linkedin_calls), 3)
+        # Indeed etkilenmeden tüm (2 lokasyon x 4 kw = 8) sorguyu tamamlamalı (İstanbul dahil)
+        self.assertEqual(len(indeed_calls), 8)
+        self.assertEqual(len(jobs), 8)
+        self.assertTrue(any(j.location == "Istanbul, Turkey" for j in jobs))
+        # İlk 2 hatada backoff (2.0s, 4.0s) uygulanmalı
+        sleep_args = [call.args[0] for call in mock_sleep.call_args_list]
+        self.assertIn(2.0, sleep_args)
+        self.assertIn(4.0, sleep_args)
+
+        # Tüm siteler circuit-open olduğunda döngü erken sonlanmalı
+        src_all = JobSpySource({
+            "locations": ["Brussels, Belgium", "Istanbul, Turkey"],
+            "circuit_breaker_threshold": 2,
+            "circuit_breaker_cooldown_seconds": 600,
+        })
+        all_calls = []
+
+        def _always_timeout(**kwargs):
+            all_calls.append((kwargs["site_name"][0], kwargs["location"], kwargs["search_term"]))
+            raise TimeoutError("ReadTimeoutError")
+
+        with patch("scraper.sources.jobspy_source.scrape_jobs", side_effect=_always_timeout), patch(
+            "scraper.sources.jobspy_source.time.sleep"
+        ):
+            res = src_all.fetch(["kw1", "kw2", "kw3", "kw4"], "Brussels, Belgium")
+        self.assertEqual(res, [])
+        # 2 site x 2 threshold = 4 çağrıda her iki devre açılır; kalan 6 kombinasyon hiç denenmez
+        self.assertEqual(len(all_calls), 4)
+
+    def test_arbeitnow_tags_do_not_trigger_reject_title(self):
+        src = ArbeitnowSource({"max_pages": 1})
+        page = MagicMock(status_code=200)
+        page.json.return_value = {
+            "data": [
+                {
+                    "slug": "clean-swe-1",
+                    "title": "Junior Software Engineer",
+                    "company_name": "GoodCo",
+                    "url": "https://arbeitnow.com/jobs/clean-swe-1",
+                    "location": "Berlin",
+                    "remote": False,
+                    "description": "<p>Build backend APIs with Python.</p>",
+                    "tags": ["sales", "customer support", "marketing"],
+                },
+                {
+                    "slug": "bad-sales-2",
+                    "title": "Sales Manager",
+                    "company_name": "SalesCo",
+                    "url": "https://arbeitnow.com/jobs/bad-sales-2",
+                    "location": "Berlin",
+                    "remote": False,
+                    "description": "<p>Manage B2B pipeline.</p>",
+                    "tags": ["software", "python"],
+                },
+                {
+                    "slug": "tag-boost-3",
+                    "title": "Tech Specialist",
+                    "company_name": "TagCo",
+                    "url": "https://arbeitnow.com/jobs/tag-boost-3",
+                    "location": "Amsterdam",
+                    "remote": False,
+                    "description": "<p>Work with modern stack.</p>",
+                    "tags": ["golang", "sales"],
+                },
+            ],
+            "links": {},
+        }
+        with patch.object(src.session, "get", return_value=page):
+            jobs = src.fetch(["backend"], "Brussels, Belgium")
+
+        self.assertEqual([j.external_id for j in jobs], ["an:clean-swe-1", "an:tag-boost-3"])
+
+    def test_kariyer_detail_403_and_429_breaks_loop_immediately(self):
+        list_html = """
+        <a class="k-ad-card" href="/is-ilani/acme-yazilim-muhendisi-101">
+            <span class="k-ad-card-title">Yazılım Mühendisi</span>
+            <span class="subtitle">Acme</span>
+            <span class="location">İstanbul</span>
+        </a>
+        <a class="k-ad-card" href="/is-ilani/beta-veri-analisti-102">
+            <span class="k-ad-card-title">Veri Analisti</span>
+            <span class="subtitle">Beta</span>
+            <span class="location">İstanbul</span>
+        </a>
+        <a class="k-ad-card" href="/is-ilani/gamma-backend-103">
+            <span class="k-ad-card-title">Backend Developer</span>
+            <span class="subtitle">Gamma</span>
+            <span class="location">İstanbul</span>
+        </a>
+        """
+        detail_ok = MagicMock(
+            status_code=200,
+            text='<div class="job-detail-qualifications">Python SQL PostgreSQL backend engineering role for new graduates.</div>',
+        )
+        for status_code in (403, 429):
+            src = KariyerNetSource({"category_slugs": ["yazilim-muhendisi", "veri-analisti"]})
+            list_resp = MagicMock(status_code=200, text=list_html)
+            detail_blocked = MagicMock(status_code=status_code, text="blocked")
+            with patch.object(src, "_http_get", side_effect=[list_resp, detail_ok, detail_blocked]) as mock_get, patch(
+                "scraper.sources.kariyer_source.time.sleep"
+            ):
+                jobs = src.fetch(["yazilim"], "Istanbul, Turkey")
+
+            # 1 liste + 1 başarılı detay + 1 bloklu detay = toplam 3 GET (3. kart ve 2. slug hiç denenmemeli)
+            self.assertEqual(mock_get.call_count, 3, f"expected early break on HTTP {status_code}")
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0].external_id, "kariyer_101")
+
+    def test_techcareer_multiline_next_data_and_error_logging(self):
+        src = TechcareerSource({})
+        list_html = (
+            '<html><script id="__NEXT_DATA__" type="application/json">\n'
+            '{\n  "props": {\n    "pageProps": {\n      "initialJobList": {\n'
+            '        "jobListItems": [{\n'
+            '          "id": 42, "title": "Backend Developer", "slug": "backend-dev-42",\n'
+            '          "owner": {"name": "TechCo"}, "location": {"name": "İstanbul"}, "workPlaces": ["Hybrid"]\n'
+            '        }]\n      }\n    }\n  }\n}\n'
+            '</script></html>'
+        )
+        detail_html = (
+            '<html><script id="__NEXT_DATA__" type="application/json">\n'
+            '{\n  "props": {\n    "pageProps": {\n      "jobDetail": {\n'
+            '        "content": {"description": "<p>Python and Go microservices.</p>"}\n'
+            '      }\n    }\n  }\n}\n'
+            '</script></html>'
+        )
+        with patch.object(
+            src.session,
+            "get",
+            side_effect=[MagicMock(status_code=200, text=list_html), MagicMock(status_code=200, text=detail_html)],
+        ):
+            jobs = src.fetch([], "Istanbul, Turkey")
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].description, "Python and Go microservices.")
+
+        # Detay hatası sessizce yutulmamalı, WARNING loglanmalı
+        with patch.object(src.session, "get", side_effect=RuntimeError("boom")), self.assertLogs(
+            "scraper.techcareer", level="WARNING"
+        ) as logs:
+            self.assertEqual(src._fetch_detail_description("https://www.techcareer.net/jobs/detail/x"), "")
+        self.assertTrue(any("boom" in msg for msg in logs.output))
+
+    def test_coderspace_no_genc_yetenek_bypass_and_error_logging(self):
+        src = CoderspaceSource({})
+
+        # Teknik olmayan program artık sahte "Genç Yetenek" ekiyle filtreyi baypas etmemeli
+        non_tech_html = "<html><body><h1>Acme Finans Programı</h1><main>Muhasebe, bütçe ve satış eğitimi.</main></body></html>"
+        with patch.object(src.session, "get", return_value=MagicMock(status_code=200, text=non_tech_html)):
+            self.assertIsNone(
+                src._fetch_program_detail("acme-finans", "https://coderspace.io/etkinlikler/acme-finans/")
+            )
+
+        # Açıklamada somut teknik terimler içeren gerçek teknoloji programı geçmeli
+        tech_html = "<html><body><h1>Acme Kariyer Programı</h1><main>Python, SQL ve Docker ile backend geliştirme.</main></body></html>"
+        with patch.object(src.session, "get", return_value=MagicMock(status_code=200, text=tech_html)):
+            job = src._fetch_program_detail("acme-kariyer", "https://coderspace.io/etkinlikler/acme-kariyer/")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.external_id, "cs:acme-kariyer")
+
+        # Exception sessizce yutulmamalı, WARNING loglanmalı
+        with patch.object(src.session, "get", side_effect=RuntimeError("network fail")), self.assertLogs(
+            "scraper.coderspace", level="WARNING"
+        ) as logs:
+            self.assertIsNone(
+                src._fetch_program_detail("broken-slug", "https://coderspace.io/etkinlikler/broken-slug/")
+            )
+        self.assertTrue(any("network fail" in msg for msg in logs.output))
+
+    def test_redis_producer_error_counter_separate_from_skipped(self):
+        client = MagicMock()
+        producer = RedisProducer(client=client, stream_name="jobs:raw", dedup_set_key="jobs:seen")
+        jobs = [
+            Job(source="ats", external_id="1", url="https://example.com/1", title="Backend", company="A"),
+            Job(source="ats", external_id="2", url="https://example.com/2", title="Data", company="B"),
+            Job(source="ats", external_id="3", url="https://example.com/3", title="Cloud", company="C"),
+        ]
+        with patch.object(producer, "publish", side_effect=[True, False, RuntimeError("redis down")]):
+            published, skipped = producer.publish_batch(jobs)
+
+        self.assertEqual(published, 1)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(producer.last_batch_errors, 1)
+        self.assertEqual(producer.total_errors, 1)
 
 
 if __name__ == "__main__":

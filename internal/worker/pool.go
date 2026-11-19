@@ -27,13 +27,61 @@ const orphanedMinIdle = 15 * time.Minute
 // autoClaimInterval controls how often workers check for orphaned PEL messages from dead consumers.
 const autoClaimInterval = 2 * time.Minute
 
+const (
+	defaultMinErrBackoff = 1 * time.Second
+	defaultMaxErrBackoff = 30 * time.Second
+)
+
+// errorBackoff, Redis bağlantı/okuma hatalarında 1s → 30s arası üstel bekleme yönetir.
+type errorBackoff struct {
+	min     time.Duration
+	max     time.Duration
+	current time.Duration
+}
+
+func newErrorBackoff(minD, maxD time.Duration) *errorBackoff {
+	if minD <= 0 {
+		minD = defaultMinErrBackoff
+	}
+	if maxD <= 0 {
+		maxD = defaultMaxErrBackoff
+	}
+	return &errorBackoff{min: minD, max: maxD, current: minD}
+}
+
+func (b *errorBackoff) Next() time.Duration {
+	if b == nil {
+		return defaultMinErrBackoff
+	}
+	d := b.current
+	if d <= 0 {
+		d = b.min
+	}
+	next := d * 2
+	if next > b.max {
+		next = b.max
+	}
+	b.current = next
+	return d
+}
+
+func (b *errorBackoff) Reset() {
+	if b == nil {
+		return
+	}
+	b.current = b.min
+}
+
 // Pool coordinates worker goroutines consuming jobs:filtered stream via JobProcessor.
 type Pool struct {
-	size      int
-	client    *redis.Client
-	cfg       *config.RedisConfig
-	processor *JobProcessor
-	inFlight  sync.Map // messageID (string) -> workerID (int), aktif işlenen mesajları takip eder
+	size          int
+	client        *redis.Client
+	cfg           *config.RedisConfig
+	processor     *JobProcessor
+	inFlight      sync.Map // messageID (string) -> workerID (int), aktif işlenen mesajları takip eder
+	minErrBackoff time.Duration
+	maxErrBackoff time.Duration
+	processFunc   func(ctx context.Context, msg redis.XMessage, workerID int) bool
 }
 
 // SetPreFilter configures pre-filtering before invoking AI models.
@@ -90,11 +138,14 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 	defer slog.Info("worker stopped", "id", id)
 
 	// Başlangıçta yalnızca worker 0, 15 dakikadan uzun süredir PEL'de sahipsiz bekleyen mesajları XAUTOCLAIM ile kurtarır.
+	hasPending := true
 	if id == 0 {
-		p.reclaimOrphanedMessages(ctx, id)
+		if p.reclaimOrphanedMessages(ctx, id) {
+			hasPending = true
+		}
 	}
 	lastAutoClaim := time.Now()
-	hasPending := true
+	backoff := newErrorBackoff(p.minErrBackoff, p.maxErrBackoff)
 
 	for {
 		select {
@@ -102,10 +153,12 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 			return
 		default:
 			if id == 0 && time.Since(lastAutoClaim) >= autoClaimInterval {
-				p.reclaimOrphanedMessages(ctx, id)
+				if p.reclaimOrphanedMessages(ctx, id) {
+					hasPending = true
+				}
 				lastAutoClaim = time.Now()
 			}
-			p.processNext(ctx, id, &hasPending)
+			p.processNext(ctx, id, &hasPending, backoff)
 		}
 	}
 }
@@ -117,16 +170,18 @@ func (p *Pool) consumerNameFor(workerID int) string {
 	return p.cfg.ConsumerName
 }
 
-// reclaimOrphanedMessages uses XAUTOCLAIM to take ownership of PEL entries idle for >= 5 minutes.
-func (p *Pool) reclaimOrphanedMessages(ctx context.Context, workerID int) {
+// reclaimOrphanedMessages uses XAUTOCLAIM to take ownership of PEL entries idle for >= 15 minutes.
+// Returns true if any reclaimed message was not ACKed and remains pending.
+func (p *Pool) reclaimOrphanedMessages(ctx context.Context, workerID int) bool {
 	if p.client == nil || p.cfg == nil {
-		return
+		return false
 	}
 	consumerName := p.consumerNameFor(workerID)
 	start := "0-0"
+	hasUnacked := false
 	for {
 		if ctx.Err() != nil {
-			return
+			return hasUnacked
 		}
 		msgs, nextStart, err := p.client.XAutoClaim(ctx, &redis.XAutoClaimArgs{
 			Stream:   p.cfg.StreamFiltered,
@@ -140,18 +195,21 @@ func (p *Pool) reclaimOrphanedMessages(ctx context.Context, workerID int) {
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, redis.Nil) {
 				slog.Debug("worker xautoclaim skipped/error", "worker_id", workerID, "error", err)
 			}
-			return
+			return hasUnacked
 		}
 		if len(msgs) == 0 {
-			return
+			return hasUnacked
 		}
 		slog.Info("worker reclaimed orphaned PEL messages via XAUTOCLAIM",
 			"worker_id", workerID, "consumer", consumerName, "count", len(msgs))
 		for _, msg := range msgs {
-			p.processWithLock(ctx, msg, workerID)
+			processed, acked := p.processWithLock(ctx, msg, workerID)
+			if !processed || !acked {
+				hasUnacked = true
+			}
 		}
 		if nextStart == "" || nextStart == "0-0" || nextStart == start {
-			return
+			return hasUnacked
 		}
 		start = nextStart
 	}
@@ -159,20 +217,22 @@ func (p *Pool) reclaimOrphanedMessages(ctx context.Context, workerID int) {
 
 // processWithLock ensures that an in-flight message is never concurrently processed
 // by another worker or reclaimed prematurely via XAUTOCLAIM during active processing/retries.
-// Returns false if the message was already in-flight and skipped.
-func (p *Pool) processWithLock(ctx context.Context, msg redis.XMessage, workerID int) bool {
+// Returns (processed=false, acked=false) if the message was already in-flight and skipped.
+func (p *Pool) processWithLock(ctx context.Context, msg redis.XMessage, workerID int) (bool, bool) {
 	if _, loaded := p.inFlight.LoadOrStore(msg.ID, workerID); loaded {
 		slog.Warn("worker message already in-flight, skipping duplicate processing",
 			"msg_id", msg.ID, "worker_id", workerID)
-		return false
+		return false, false
 	}
 	defer p.inFlight.Delete(msg.ID)
 
-	p.processor.Process(ctx, msg, workerID)
-	return true
+	if p.processFunc != nil {
+		return true, p.processFunc(ctx, msg, workerID)
+	}
+	return true, p.processor.Process(ctx, msg, workerID)
 }
 
-func (p *Pool) processNext(ctx context.Context, workerID int, hasPending *bool) {
+func (p *Pool) processNext(ctx context.Context, workerID int, hasPending *bool, backoff *errorBackoff) {
 	consumerName := p.consumerNameFor(workerID)
 	var streams []redis.XStream
 	var err error
@@ -192,18 +252,21 @@ func (p *Pool) processNext(ctx context.Context, workerID int, hasPending *bool) 
 			}
 			if !errors.Is(err, redis.Nil) {
 				*hasPending = true
+				wait := backoff.Next()
 				if isTimeoutError(err) {
-					slog.Warn("worker xreadgroup pending transient error", "worker_id", workerID, "error", err)
+					slog.Warn("worker xreadgroup pending transient error", "worker_id", workerID, "backoff", wait.String(), "error", err)
 				} else {
-					slog.Error("worker xreadgroup pending error", "worker_id", workerID, "error", err)
+					slog.Error("worker xreadgroup pending error", "worker_id", workerID, "backoff", wait.String(), "error", err)
 				}
-				sleepWithContext(ctx, 1*time.Second)
+				sleepWithContext(ctx, wait)
 				return
 			}
 		}
 
 		if len(streams) == 0 || len(streams[0].Messages) == 0 {
 			*hasPending = false
+		} else {
+			backoff.Reset()
 		}
 	}
 
@@ -218,27 +281,43 @@ func (p *Pool) processNext(ctx context.Context, workerID int, hasPending *bool) 
 		}).Result()
 
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, redis.Nil) {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if errors.Is(err, redis.Nil) {
+				backoff.Reset()
 				return
 			}
 			if hasPending != nil {
 				*hasPending = true
 			}
+			wait := backoff.Next()
 			if isTimeoutError(err) {
-				slog.Warn("worker xreadgroup transient error", "worker_id", workerID, "error", err)
+				slog.Warn("worker xreadgroup transient error", "worker_id", workerID, "backoff", wait.String(), "error", err)
 			} else {
-				slog.Error("worker xreadgroup error", "worker_id", workerID, "error", err)
+				slog.Error("worker xreadgroup error", "worker_id", workerID, "backoff", wait.String(), "error", err)
 			}
-			sleepWithContext(ctx, 1*time.Second)
+			sleepWithContext(ctx, wait)
 			return
 		}
+		backoff.Reset()
 	}
 
 	skippedInFlight := false
 	for _, stream := range streams {
 		for _, msg := range stream.Messages {
-			if !p.processWithLock(ctx, msg, workerID) {
+			processed, acked := p.processWithLock(ctx, msg, workerID)
+			if !processed {
 				skippedInFlight = true
+				if hasPending != nil {
+					*hasPending = true
+				}
+			} else if !acked {
+				// Geçici hata, DB hatası veya XAck hatasında mesaj PEL'de kaldı;
+				// bir sonraki turda hemen "0" ile tekrar okunması için işaretle.
+				if hasPending != nil {
+					*hasPending = true
+				}
 			}
 		}
 	}

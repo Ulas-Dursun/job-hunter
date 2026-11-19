@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -11,12 +12,34 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/time/rate"
-
 	"github.com/ulasdursun/job-hunter/internal/config"
 )
 
-var reFlexFloat = regexp.MustCompile(`[-+]?\d+(?:\.\d+)?`)
+// ErrMalformedAIOutput, AI sağlayıcısı tekrar denemeye rağmen geçerli/doğrulanabilir JSON
+// üretemediğinde döner. Kalıcı/yarı-kalıcı parse hatasıdır — IsTransient(ErrMalformedAIOutput) == false.
+var ErrMalformedAIOutput = errors.New("malformed AI output")
+
+var (
+	reFlexFloat  = regexp.MustCompile(`[-+]?\d+(?:\.\d+)?`)
+	reThinkBlock = regexp.MustCompile(`(?is)<think>.*?</think>`)
+)
+
+// extractJSONObject, reasoning modellerinin (örn. qwen3) ürettiği <think>...</think>
+// bloklarını temizledikten sonra metin içindeki JSON nesnesini çıkarır.
+func extractJSONObject(raw string) (string, error) {
+	cleaned := reThinkBlock.ReplaceAllString(raw, "")
+	if idx := strings.LastIndex(strings.ToLower(cleaned), "</think>"); idx != -1 {
+		cleaned = cleaned[idx+len("</think>"):]
+	}
+	cleaned = strings.TrimSpace(cleaned)
+
+	start := strings.Index(cleaned, "{")
+	end := strings.LastIndex(cleaned, "}")
+	if start == -1 || end == -1 || end < start {
+		return "", fmt.Errorf("no valid JSON object in response: %s", truncateUTF8(cleaned, 200))
+	}
+	return cleaned[start : end+1], nil
+}
 
 // parseFlexFloat, JSON içindeki sayısal (4.2) veya string ("4.2", "2.3/2.5", "4,2") puan değerlerini float64'e çevirir.
 func parseFlexFloat(raw json.RawMessage) (float64, error) {
@@ -126,7 +149,6 @@ func (r *ScoreResult) UnmarshalJSON(data []byte) error {
 // GeminiAnalyzer, Google Gemini ve Groq API havuzu üzerinden kesintisiz (failover destekli) iş ilanı analizi yapar.
 type GeminiAnalyzer struct {
 	client  *LLMClient
-	limiter *rate.Limiter
 	builder *PromptBuilder
 	maxTok  int
 }
@@ -145,7 +167,6 @@ func NewGeminiAnalyzer(cfg *config.GeminiConfig, candidate *config.CandidateConf
 		}
 	}
 
-	limiter := SharedRateLimiter(rpm)
 	client := NewLLMClient(cfgModel, 35*time.Second, rpm)
 	if client.EndpointsCount() == 0 {
 		slog.Warn("ai analyzer: ne GEMINI_API_KEY ne de GROQ_API_KEY ortamda bulunamadı!")
@@ -159,7 +180,6 @@ func NewGeminiAnalyzer(cfg *config.GeminiConfig, candidate *config.CandidateConf
 
 	return &GeminiAnalyzer{
 		client:  client,
-		limiter: limiter,
 		builder: NewPromptBuilder(candidate),
 		maxTok:  maxTok,
 	}
@@ -174,7 +194,7 @@ func (g *GeminiAnalyzer) SetFeedback(feedback string) {
 
 // Analyze, bir iş ilanını AI ile analiz eder.
 // Aktif anahtar 429 (Rate Limit) veya 503 döndüğünde imleci (cursor) kalıcı olarak sıradaki sağlam anahtara kaydırır.
-// Yanıt bozuk JSON ise sıradaki LLM istasyonunda tekrar dener; yine başarısız olursa hatayı geçici (ErrAIBusy) olarak işaretler.
+// Yanıt bozuk JSON ise sıradaki LLM istasyonunda tekrar dener; yine başarısız olursa ErrMalformedAIOutput (kalıcı parse hatası) döner.
 func (g *GeminiAnalyzer) Analyze(
 	ctx context.Context,
 	title, company, location, description string,
@@ -219,26 +239,17 @@ func generateWithParseRetry[T any](
 		}
 	}
 
-	return nil, fmt.Errorf("%w: %v", ErrAIBusy, lastParseErr)
+	return nil, fmt.Errorf("%w: %v", ErrMalformedAIOutput, lastParseErr)
 }
 
 func parseResult(text string) (*ScoreResult, error) {
-	start, end := -1, -1
-	for i, ch := range text {
-		if ch == '{' && start == -1 {
-			start = i
-		}
-		if ch == '}' {
-			end = i + 1
-		}
-	}
-
-	if start == -1 || end == -1 {
-		return nil, fmt.Errorf("no JSON in response: %s", text[:min(len(text), 200)])
+	jsonStr, err := extractJSONObject(text)
+	if err != nil {
+		return nil, err
 	}
 
 	var result ScoreResult
-	if err := json.Unmarshal([]byte(text[start:end]), &result); err != nil {
+	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
 		return nil, fmt.Errorf("parsing score JSON: %w", err)
 	}
 

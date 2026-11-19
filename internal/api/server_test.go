@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
 )
@@ -198,5 +199,71 @@ func TestTailorResponseDTO_FitStrategyAndLegacyCacheRoundTrip(t *testing.T) {
 	}
 	if strings.Contains(string(legacyRespBytes), `"fit_strategy"`) {
 		t.Errorf("expected fit_strategy to be omitted when empty (omitempty) for legacy cache, got: %s", string(legacyRespBytes))
+	}
+}
+
+func TestRepository_EscapeLikePatternAndSQLClauses(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"plain", "plain"},
+		{"100% remote", `100\% remote`},
+		{"data_engineer", `data\_engineer`},
+		{`a\b%c_d`, `a\\b\%c\_d`},
+	}
+	for _, tc := range cases {
+		if got := escapeLikePattern(tc.in); got != tc.want {
+			t.Errorf("escapeLikePattern(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if escapeSearchParam(nil) != nil {
+		t.Errorf("expected nil search param to remain nil")
+	}
+	raw := "go_%test"
+	escaped := escapeSearchParam(&raw)
+	if escaped == nil || *escaped != `go\_\%test` {
+		t.Errorf("unexpected escapeSearchParam result: %v", escaped)
+	}
+
+	for _, q := range []string{buildListJobsQuery(false), buildListJobsQuery(true), countJobsQuery} {
+		if !strings.Contains(q, `ESCAPE '\'`) {
+			t.Errorf("expected ILIKE ESCAPE clause in query: %s", q)
+		}
+	}
+	if !strings.Contains(updateStatusQuery, "updated_at = NOW()") {
+		t.Errorf("expected updated_at = NOW() in updateStatusQuery: %s", updateStatusQuery)
+	}
+}
+
+func TestEmptySlicesSerializeAsJSONArrayNotNull(t *testing.T) {
+	jobsResp := JobListResponse{Jobs: make([]JobDTO, 0), Total: 0}
+	rawJobs, err := json.Marshal(jobsResp)
+	if err != nil {
+		t.Fatalf("marshal JobListResponse: %v", err)
+	}
+	if !strings.Contains(string(rawJobs), `"jobs":[]`) {
+		t.Errorf("expected empty jobs slice to serialize as [], got: %s", string(rawJobs))
+	}
+
+	statsResp := StatsDTO{
+		ScoreBuckets: make([]ScoreBucket, 0),
+		TopCompanies: make([]CompanyDTO, 0),
+	}
+	rawStats, err := json.Marshal(statsResp)
+	if err != nil {
+		t.Fatalf("marshal StatsDTO: %v", err)
+	}
+	if !strings.Contains(string(rawStats), `"top_companies":[]`) {
+		t.Errorf("expected empty top_companies slice to serialize as [], got: %s", string(rawStats))
+	}
+}
+
+func TestHandlerTimeoutsConfigured(t *testing.T) {
+	if llmGenerateTimeout != 120*time.Second {
+		t.Errorf("expected llmGenerateTimeout=120s, got %v", llmGenerateTimeout)
+	}
+	if cacheSaveTimeout != 5*time.Second {
+		t.Errorf("expected cacheSaveTimeout=5s, got %v", cacheSaveTimeout)
 	}
 }

@@ -29,6 +29,8 @@ from scraper.sources.filters import is_rejected_title
 logger = logging.getLogger("scraper.kariyer")
 
 _BASE_URL = "https://www.kariyer.net"
+# Ham açıklamayı geniş tut ki Job.to_redis_fields() içindeki _smart_truncate sondaki şartları koruyabilsin.
+MAX_DESCRIPTION_CHARS = 25000
 
 _DEFAULT_SLUGS = [
     "yazilim-muhendisi",
@@ -73,6 +75,7 @@ class KariyerNetSource(BaseSource):
         self.cfg = cfg
         self.slugs = cfg.get("category_slugs", _DEFAULT_SLUGS)
         self.max_details_per_cycle = int(cfg.get("max_details_per_cycle", 50))
+        self._last_detail_status: int | None = None
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -118,9 +121,10 @@ class KariyerNetSource(BaseSource):
         jobs: list[Job] = []
         seen_ids: set[str] = set()
         details_fetched = 0
+        blocked_stop = False
 
         for slug in self.slugs:
-            if details_fetched >= self.max_details_per_cycle:
+            if details_fetched >= self.max_details_per_cycle or blocked_stop:
                 break
 
             list_url = f"{_BASE_URL}/is-ilanlari/{slug}"
@@ -182,6 +186,13 @@ class KariyerNetSource(BaseSource):
                     full_url = href if href.startswith("http") else f"{_BASE_URL}{href}"
                     description = self._fetch_detail_description(full_url)
                     details_fetched += 1
+                    if self._last_detail_status in (403, 429):
+                        logger.warning(
+                            "kariyer_net detail blocked (status=%d) on slug=%s — stopping gracefully with %d jobs",
+                            self._last_detail_status, slug, len(jobs),
+                        )
+                        blocked_stop = True
+                        break
                     time.sleep(0.15)
 
                     if not description:
@@ -198,6 +209,8 @@ class KariyerNetSource(BaseSource):
                             description=description,
                         )
                     )
+                if blocked_stop:
+                    break
             except Exception as exc:
                 logger.warning("kariyer_net fetch failed for slug %s: %s", slug, exc)
 
@@ -205,8 +218,10 @@ class KariyerNetSource(BaseSource):
         return jobs
 
     def _fetch_detail_description(self, url: str) -> str:
+        self._last_detail_status = None
         try:
             resp = self._http_get(url, timeout=10)
+            self._last_detail_status = resp.status_code
             if resp.status_code in (429, 403):
                 logger.warning("kariyer_net detail rate-limited/blocked status=%d url=%s", resp.status_code, url)
                 return ""
@@ -225,7 +240,7 @@ class KariyerNetSource(BaseSource):
             if node:
                 text = " ".join(node.get_text(" ", strip=True).split())
                 if len(text) >= 40:
-                    return text[:4000]
+                    return text[:MAX_DESCRIPTION_CHARS]
 
             # Yedek: schema.org JobPosting JSON-LD
             for ld in soup.find_all("script", {"type": "application/ld+json"}):
@@ -238,7 +253,7 @@ class KariyerNetSource(BaseSource):
                         if desc:
                             clean = " ".join(BeautifulSoup(desc, "html.parser").get_text(" ", strip=True).split())
                             if clean:
-                                return clean[:4000]
+                                return clean[:MAX_DESCRIPTION_CHARS]
                 except Exception:
                     continue
 

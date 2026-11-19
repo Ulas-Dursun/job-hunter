@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
-const linkedInNoteMaxChars = 300
+const (
+	linkedInNoteMaxChars         = 300
+	linkedInNoteRewriteTarget    = 250
+	linkedInNoteMinSentenceRunes = 140
+)
 
 // ColdOutreachAssets represents structured, human-toned cold outreach messages tailored for a job posting.
 type ColdOutreachAssets struct {
@@ -29,9 +34,67 @@ func (s *TailorService) GenerateColdOutreach(
 	title, company, location, description string,
 ) (*ColdOutreachAssets, error) {
 	prompt := s.buildColdOutreachPrompt(title, company, location, description)
-	return generateWithParseRetry(ctx, s.client, prompt, 3000, 0.25, "cold outreach", func(raw string) (*ColdOutreachAssets, error) {
-		return parseColdOutreachResult(raw, s.unownedTech...)
-	})
+	res, err := generateWithParseRetry(ctx, s.client, prompt, 3000, 0.25, "cold outreach", parseColdOutreachRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	// Katman 2: İlk parse sonrası linkedin_note > 300 rune ise tüm kiti yeniden üretmek yerine
+	// yalnızca linkedin_note için tek 1 ucuz kısaltma çağrısı (maxTokens: 180, hedef <= 250 karakter) yap.
+	if origLen := utf8.RuneCountInString(res.LinkedInNote); origLen > linkedInNoteMaxChars {
+		rewritten, rwErr := s.rewriteLinkedInNote(ctx, res.LinkedInNote, title, company)
+		if rwErr != nil {
+			slog.Warn("cold outreach linkedin_note rewrite failed, falling back to deterministic clamp",
+				"orig_length", origLen,
+				"error", rwErr,
+			)
+		} else if rewritten != "" {
+			rewritten = strings.Join(strings.Fields(rewritten), " ")
+			if rwLen := utf8.RuneCountInString(rewritten); rwLen > 0 && (rwLen <= linkedInNoteMaxChars || rwLen < origLen) {
+				res.LinkedInNote = rewritten
+			}
+		}
+	}
+
+	// Katman 3: Deterministik son güvenlik duvarı + unowned tech denetimi.
+	finalizeColdOutreachResult(res, s.unownedTech...)
+	return res, nil
+}
+
+func (s *TailorService) rewriteLinkedInNote(ctx context.Context, note, title, company string) (string, error) {
+	unownedStr := strings.Join(s.unownedTech, ", ")
+	if unownedStr == "" {
+		unownedStr = "(none)"
+	}
+	rewritePrompt := fmt.Sprintf(`Shorten this LinkedIn connection request note for the %s role at %s so it fits strictly under %d characters (target 180-240 chars).
+Rules:
+- EXACTLY 2 short sentences, <= 38 words total, single line (no newlines).
+- Keep first-person English and the concrete technical hook.
+- Never invent experience or claim unowned technologies (%s).
+
+Original note:
+%s
+
+Return ONLY a valid JSON object:
+{"linkedin_note": "string"}`,
+		title, company, linkedInNoteRewriteTarget, unownedStr, note,
+	)
+
+	raw, err := s.client.Generate(ctx, rewritePrompt, 180, 0.20)
+	if err != nil {
+		return "", err
+	}
+	jsonStr, err := extractJSONObject(raw)
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		LinkedInNote string `json:"linkedin_note"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &payload); err != nil {
+		return "", fmt.Errorf("unmarshaling rewritten linkedin_note: %w", err)
+	}
+	return strings.TrimSpace(payload.LinkedInNote), nil
 }
 
 func (s *TailorService) buildColdOutreachPrompt(title, company, location, description string) string {
@@ -57,7 +120,7 @@ FIELD REQUIREMENTS:
 2. key_hook:
    - 1-2 crisp sentences identifying the exact technical overlap between %s's role and the candidate's verified experience/projects that anchors the outreach.
 3. linkedin_note:
-   - LinkedIn connection request note. STRICT MAXIMUM 300 CHARACTERS (aim for 220-285 characters so it fits safely inside LinkedIn's 300-character limit). First-person English, specific and natural.
+   - LinkedIn connection request note. STRICT MAX 300 chars — write 180-240 chars (EXACTLY 2 short sentences, <= 38 words total, single line). First-person English, specific and natural.
 4. linkedin_dm:
    - Short LinkedIn follow-up DM after connecting (3-4 short sentences, <= 700 chars). Concrete, peer-level, ends with a low-friction question or call-to-action.
 5. cold_email_subject:
@@ -96,22 +159,21 @@ Return ONLY a strict, valid JSON object with no markdown fences, backticks, or e
 	)
 }
 
-func parseColdOutreachResult(text string, customUnowned ...string) (*ColdOutreachAssets, error) {
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start == -1 || end == -1 || end < start {
-		return nil, fmt.Errorf("no valid JSON found in cold outreach response")
+func parseColdOutreachRaw(text string) (*ColdOutreachAssets, error) {
+	jsonStr, err := extractJSONObject(text)
+	if err != nil {
+		return nil, fmt.Errorf("no valid JSON found in cold outreach response: %w", err)
 	}
 
 	var result ColdOutreachAssets
-	if err := json.Unmarshal([]byte(text[start:end+1]), &result); err != nil {
-		slog.Error("failed to unmarshal cold outreach json", "raw", text[start:end+1])
+	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
+		slog.Error("failed to unmarshal cold outreach json", "raw", truncateUTF8(jsonStr, 400))
 		return nil, fmt.Errorf("unmarshaling cold outreach json: %w", err)
 	}
 
 	result.TargetPersona = strings.TrimSpace(result.TargetPersona)
 	result.KeyHook = strings.TrimSpace(result.KeyHook)
-	result.LinkedInNote = strings.TrimSpace(result.LinkedInNote)
+	result.LinkedInNote = strings.Join(strings.Fields(result.LinkedInNote), " ")
 	result.LinkedInDM = strings.TrimSpace(result.LinkedInDM)
 	result.ColdEmailSubject = strings.TrimSpace(result.ColdEmailSubject)
 	result.ColdEmailBody = strings.TrimSpace(result.ColdEmailBody)
@@ -139,18 +201,93 @@ func parseColdOutreachResult(text string, customUnowned ...string) (*ColdOutreac
 		result.Warnings = []string{}
 	}
 
-	if noteLen := utf8.RuneCountInString(result.LinkedInNote); noteLen > linkedInNoteMaxChars {
-		slog.Warn("cold outreach linkedin_note exceeded 300-char limit", "length", noteLen)
-		result.Warnings = append(result.Warnings, fmt.Sprintf("linkedin_note 300 karakter sınırını aşıyor (%d karakter) — göndermeden önce kısaltın", noteLen))
+	return &result, nil
+}
+
+func finalizeColdOutreachResult(result *ColdOutreachAssets, customUnowned ...string) {
+	if result.Warnings == nil {
+		result.Warnings = []string{}
+	}
+
+	origNormalized := strings.Join(strings.Fields(result.LinkedInNote), " ")
+	origLen := utf8.RuneCountInString(origNormalized)
+	clamped, wasClamped := clampLinkedInNote(origNormalized, linkedInNoteMaxChars)
+	result.LinkedInNote = clamped
+	if wasClamped {
+		slog.Warn("cold outreach linkedin_note exceeded 300-char limit and was deterministically clamped",
+			"orig_length", origLen,
+			"clamped_length", utf8.RuneCountInString(clamped),
+		)
+		result.Warnings = append(result.Warnings, fmt.Sprintf("linkedin_note 300 karakter sınırını aştığı için (%d karakter) otomatik kısaltıldı", origLen))
 	}
 
 	unowned := defaultUnownedTech
 	if len(customUnowned) > 0 {
 		unowned = customUnowned
 	}
-	sanitizeColdOutreachAssets(&result, unowned)
+	sanitizeColdOutreachAssets(result, unowned)
+}
 
-	return &result, nil
+func parseColdOutreachResult(text string, customUnowned ...string) (*ColdOutreachAssets, error) {
+	result, err := parseColdOutreachRaw(text)
+	if err != nil {
+		return nil, err
+	}
+	finalizeColdOutreachResult(result, customUnowned...)
+	return result, nil
+}
+
+// clampLinkedInNote, linkedin_note metnini tek satıra normalize eder ve maxRunes sınırını
+// aşıyorsa deterministik biçimde kısaltır:
+// 1) Önce >= 140 rune kalacak şekilde maxRunes içindeki son tam cümle sınırında keser.
+// 2) Uygun cümle sınırı yoksa <= maxRunes-3 rune kelime sınırında kesip "..." ekler.
+// Dönüş değeri her zaman <= maxRunes rune garantilidir.
+func clampLinkedInNote(note string, maxRunes int) (string, bool) {
+	normalized := strings.Join(strings.Fields(note), " ")
+	if maxRunes <= 0 {
+		return "", normalized != ""
+	}
+
+	runes := []rune(normalized)
+	if len(runes) <= maxRunes {
+		return normalized, false
+	}
+
+	// 1. Tam cümle sınırı (>= 140 rune kalacak şekilde)
+	if maxRunes >= linkedInNoteMinSentenceRunes {
+		for i := maxRunes - 1; i >= linkedInNoteMinSentenceRunes-1; i-- {
+			if runes[i] == '.' || runes[i] == '!' || runes[i] == '?' {
+				if i+1 == len(runes) || unicode.IsSpace(runes[i+1]) {
+					candidate := strings.TrimSpace(string(runes[:i+1]))
+					if utf8.RuneCountInString(candidate) >= linkedInNoteMinSentenceRunes {
+						return candidate, true
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Kelime sınırında kesip "..." ekle (<= maxRunes-3 + 3 = maxRunes)
+	limit := maxRunes - 3
+	if limit <= 0 {
+		return string(runes[:maxRunes]), true
+	}
+
+	cut := limit
+	if cut < len(runes) && !unicode.IsSpace(runes[cut]) {
+		for j := cut - 1; j > 0; j-- {
+			if unicode.IsSpace(runes[j]) {
+				cut = j
+				break
+			}
+		}
+	}
+
+	trimmed := strings.TrimRight(string(runes[:cut]), " ,;:-–—")
+	if trimmed == "" {
+		trimmed = string(runes[:limit])
+	}
+	return trimmed + "...", true
 }
 
 func sanitizeColdOutreachAssets(res *ColdOutreachAssets, unownedList []string) {

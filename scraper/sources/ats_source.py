@@ -20,6 +20,7 @@ from scraper.sources.filters import (
     has_word,
     is_target_location,
     is_tech_title,
+    normalize_text,
 )
 
 logger = logging.getLogger("scraper.ats")
@@ -35,6 +36,7 @@ DISALLOWED_REGIONS = {
     "united states", "usa", "u.s.", "san francisco", "new york", "chicago",
     "seattle", "austin", "boston", "los angeles", "california", "texas",
     "denver", "atlanta", "washington", "virginia", "florida", "miami",
+    "delaware", "wilmington", "dover", "newfoundland", "st. john's",
     "singapore", "australia", "sydney", "melbourne", "japan", "tokyo",
     "india", "bengaluru", "bangalore", "mumbai", "hyderabad", "pune",
     "brazil", "são paulo", "sao paulo", "sao jose dos campos",
@@ -49,24 +51,30 @@ ALLOWED_EU_COUNTRY_CODES = {
     "ro", "cz", "hu", "bg", "ee", "gr", "uk",
 }
 
+# US eyalet/Kanada eyalet kısaltmalarıyla çakışan 2 harfli ülke kodları (örn. DE = Delaware, NL = Newfoundland)
+# Yalnızca açık country_code parametresi verildiğinde veya tek başına / remote bağlamında Avrupa sayılır.
+_AMBIGUOUS_TRAILING_COUNTRY_CODES = {"de"}
+
 EU_TR_INDICATORS = [
     "turkey", "türkiye", "istanbul", "ankara", "izmir", "bursa", "antalya", "kocaeli",
-    "brussel", "brussels", "belgium", "belgique", "belgië", "belgie",
+    "brussel", "brussels", "bruxelles", "brüksel", "belgium", "belgique", "belgië", "belgie",
     "antwerp", "antwerpen", "ghent", "gent", "leuven", "zaventem", "liège", "liege",
     "mechelen", "louvain-la-neuve", "luxembourg",
-    "amsterdam", "netherlands", "rotterdam", "utrecht", "eindhoven", "the hague", "alkmaar",
-    "germany", "deutschland", "berlin", "munich", "münchen", "frankfurt", "hamburg", "cologne", "köln", "stuttgart", "düsseldorf", "dusseldorf",
+    "amsterdam", "netherlands", "rotterdam", "utrecht", "eindhoven", "the hague", "alkmaar", "maastricht",
+    "germany", "deutschland", "berlin", "munich", "münchen", "frankfurt", "hamburg", "cologne", "köln",
+    "stuttgart", "düsseldorf", "dusseldorf", "karlsruhe", "bonn", "aachen", "dresden", "leipzig",
+    "nuremberg", "nürnberg", "heidelberg", "hannover", "bremen",
     "london", "uk", "united kingdom", "england", "scotland", "manchester", "edinburgh", "cambridge", "bristol",
     "france", "paris", "lyon", "toulouse",
     "switzerland", "zurich", "zürich", "geneva", "genève", "lausanne", "basel", "bern",
     "austria", "vienna", "wien", "graz",
-    "romania", "cluj", "bucharest", "poland", "warsaw", "krakow", "wroclaw", "gdansk",
+    "romania", "cluj", "bucharest", "timisoara", "poland", "warsaw", "krakow", "wroclaw", "gdansk",
     "spain", "madrid", "barcelona", "malaga", "valencia", "portugal", "lisbon", "porto",
-    "italy", "milan", "rome", "ireland", "dublin",
-    "sweden", "stockholm", "gothenburg", "finland", "helsinki", "espoo",
+    "italy", "milan", "rome", "ireland", "dublin", "cork",
+    "sweden", "stockholm", "gothenburg", "malmö", "finland", "helsinki", "espoo",
     "denmark", "copenhagen", "københavn", "kobenhavn", "aarhus", "odense", "danimarka", "norway", "oslo", "estonia", "tallinn",
-    "hungary", "budapest", "czech", "prague", "bulgaria", "sofia", "greece", "athens",
-    "emea", "europe", "european union"
+    "hungary", "budapest", "czech", "prague", "brno", "bulgaria", "sofia", "greece", "athens",
+    "emea", "europe", "european union", "eu"
 ]
 
 
@@ -84,27 +92,41 @@ def is_allowed_location(loc: str, country_code: str = "") -> bool:
     """Yalnızca Türkiye, Avrupa (Brüksel, Amsterdam, Berlin, Londra vb.) ve EMEA Remote lokasyonları kabul eder."""
     if not loc:
         return True
-    loc_lower = loc.lower()
-    # Kısa ISO ülke kodları yalnızca SmartRecruiters country alanı veya sondaki ", xx" kodu üzerinden tanınır.
-    cc = country_code.strip().lower()
-    if not cc:
+    loc_lower = normalize_text(loc)
+    explicit_cc = country_code.strip().lower()
+    inferred_cc = ""
+    if not explicit_cc:
         m = re.search(r"(?:^|,\s*)([a-z]{2})$", loc_lower.strip())
         if m:
-            cc = m.group(1)
+            inferred_cc = m.group(1)
 
-    # Kısa token'lar ('uk', 'us') kelime sınırıyla aranır: "Ukraine" artık 'uk' sayılmaz,
-    # "Remote - US" veya "Remote, KSA" artık sadece 'remote' içerdiği için geçmez.
-    has_eu_tr = any(has_word(loc_lower, ind) for ind in EU_TR_INDICATORS) or (cc in ALLOWED_EU_COUNTRY_CODES)
+    # Açık EU/TR lokasyon göstergeleri (örn. "Remote - US / EU", "Brussels", "Maastricht", "İstanbul")
+    # veya SmartRecruiters tarafından doğrudan verilen ISO ülke kodu filters.py önceliğiyle aynı şekilde önce kabul edilir.
+    has_eu_tr = (
+        any(has_word(loc_lower, ind) for ind in EU_TR_INDICATORS)
+        or (explicit_cc in ALLOWED_EU_COUNTRY_CODES)
+    )
+    if has_eu_tr:
+        return True
+
+    # US eyalet/şehir ve hedef dışı bölge kontrolü, metinden çıkarılan 2 harfli koda (örn. "Wilmington, DE") göre önce çalışır.
     has_disallowed = (
         any(has_word(loc_lower, dis) for dis in DISALLOWED_REGIONS)
         or any(has_word(loc_lower, ind) for ind in NON_TARGET_REMOTE_INDICATORS)
         or has_word(loc_lower, "us")
     )
-
-    if has_eu_tr:
-        return True
     if has_disallowed:
         return False
+
+    if inferred_cc in ALLOWED_EU_COUNTRY_CODES:
+        if inferred_cc in _AMBIGUOUS_TRAILING_COUNTRY_CODES:
+            # ", DE" tek başına bir US Delaware şehri olabilir (örn. "Dover, DE");
+            # yalnızca yalın "DE" veya Remote bağlamında Almanya kabul edilir (Alman şehirleri zaten EU_TR_INDICATORS'ta).
+            if loc_lower.strip() == inferred_cc or has_word(loc_lower, "remote"):
+                return True
+        else:
+            return True
+
     # Global şirketlerde yalnızca "Remote"/"Home Based"/"Anywhere" gibi bölge kısıtı olmayan lokasyonları kabul et;
     # tek başına "Hybrid" ifadesi EU/TR sinyali olmadan kabul edilmez.
     if is_target_location(loc):

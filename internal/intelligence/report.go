@@ -97,5 +97,6 @@ func capitalize(s string) string {
 	if v, ok := knownTerms[strings.ToLower(s)]; ok {
 		return v
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	runes := []rune(s)
+	return strings.ToUpper(string(runes[:1])) + string(runes[1:])
 }

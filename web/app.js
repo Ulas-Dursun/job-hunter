@@ -66,7 +66,8 @@ const API = {
     getJobs: async () => {
         const pageSize = 1000
         let offset = 0
-        let allJobs = []
+        const allJobs = []
+        const seenIds = new Set()
         let total = 0
 
         while (true) {
@@ -79,15 +80,19 @@ const API = {
             if (page && typeof page.total === 'number') {
                 total = page.total
             }
-            allJobs = allJobs.concat(batch)
+            for (const job of batch) {
+                if (!job || job.id == null || seenIds.has(job.id)) continue
+                seenIds.add(job.id)
+                allJobs.push(job)
+            }
 
-            if (batch.length < pageSize || (total > 0 && allJobs.length >= total)) {
+            offset += batch.length
+            if (batch.length < pageSize || (total > 0 && offset >= total)) {
                 break
             }
-            offset += batch.length
         }
 
-        return { jobs: allJobs, total: total || allJobs.length }
+        return { jobs: allJobs, total: allJobs.length }
     },
     getJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, {}, 'İlan detayı alınamadı'),
     getStats: () => requestJSON('/api/stats', {}, 'İstatistikler yüklenemedi'),
@@ -106,17 +111,24 @@ const API = {
     }, 'Mülakat kiti üretilemedi'),
     outreachJob: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/outreach${force ? '?refresh=true' : ''}`, {
         method: 'POST'
-    }, 'Cold outreach üretilemedi')
+    }, 'Outreach üretilemedi')
 }
 
 // ── Initialization ────────────────────────────────────────────────
+let isLoadingJobs = false
+
 document.addEventListener('DOMContentLoaded', () => {
     load(true)
-    // Auto refresh stats every 30 seconds
-    setInterval(() => load(false), 30000)
+    // Auto refresh stats every 30 seconds (skip when tab hidden, busy, or dragging)
+    setInterval(() => {
+        if (document.hidden || isLoadingJobs || draggedJobId) return
+        load(false)
+    }, 30000)
 })
 
 async function load(showLoading = false) {
+    if (isLoadingJobs) return
+    isLoadingJobs = true
     try {
         if (showLoading) renderLoadingState()
         
@@ -124,6 +136,8 @@ async function load(showLoading = false) {
             API.getJobs(),
             API.getStats()
         ])
+
+        if (!showLoading && draggedJobId) return
 
         STATE.rawJobs = jobsRes.jobs || []
         STATE.stats = statsRes
@@ -134,10 +148,41 @@ async function load(showLoading = false) {
     } catch (err) {
         console.error('Veri yüklenemedi:', err)
         toast(`Veriler yüklenirken hata oluştu: ${err.message}`, 'error')
+    } finally {
+        isLoadingJobs = false
     }
 }
 
 // ── Stats Navbar Update ───────────────────────────────────────────
+function recomputeStatsFromRawJobs() {
+    const scored = (STATE.rawJobs || []).filter(j => typeof j.match_score === 'number')
+    let applyCount = 0
+    let watchCount = 0
+    let skipCount = 0
+    let scoreSum = 0
+    let topScore = 0
+
+    for (const j of scored) {
+        const action = (j.ai_action || '').toLowerCase()
+        if (action === 'apply') applyCount++
+        else if (action === 'watch') watchCount++
+        else if (action === 'skip') skipCount++
+
+        scoreSum += j.match_score
+        if (j.match_score > topScore) topScore = j.match_score
+    }
+
+    STATE.stats = {
+        ...(STATE.stats || {}),
+        total_jobs: scored.length,
+        apply_count: applyCount,
+        watch_count: watchCount,
+        skip_count: skipCount,
+        avg_score: scored.length > 0 ? scoreSum / scored.length : 0,
+        top_score: topScore
+    }
+}
+
 function updateStatsNavbar() {
     const s = STATE.stats || {}
     document.getElementById('nav-total').textContent = s.total_jobs || 0
@@ -489,13 +534,27 @@ function renderJobCard(j) {
 }
 
 // ── Location Formatting ───────────────────────────────────────────
+function isGermanyLocation(loc) {
+    if (!loc) return false
+    const l = loc.toLowerCase()
+    const germanPlaces = [
+        'berlin', 'munich', 'münchen', 'frankfurt', 'hamburg', 'cologne', 'köln',
+        'stuttgart', 'düsseldorf', 'dusseldorf', 'leipzig', 'dresden', 'hannover',
+        'nuremberg', 'nürnberg', 'dortmund', 'bremen', 'bonn', 'karlsruhe', 'aachen',
+        'germany', 'deutschland'
+    ]
+    if (hasWord(l, germanPlaces)) return true
+    if (/(?:,\s*us\b|united states|delaware)/.test(l)) return false
+    return /(?:,\s*de(?:\s*$|\s*[;/|)])|\(\s*de\s*\)|^\s*de\s*$)/.test(l)
+}
+
 function formatLocationBadge(loc) {
     if (!loc) return '🌐 Belirtilmemiş'
     const l = loc.toLowerCase()
     if (l.includes('istanbul') || l.includes('i̇stanbul') || l.includes('turkey') || l.includes('türkiye') || l.includes('ankara') || l.includes('izmir') || l.includes('bursa') || l.includes('kocaeli') || l.includes('hatay')) return `🇹🇷 ${loc}`
     if (l.includes('brussel') || l.includes('bruxelles') || l.includes('belgium') || hasWord(l, ['be'])) return `🇧🇪 ${loc}`
     if (l.includes('amsterdam') || l.includes('rotterdam') || l.includes('eindhoven') || l.includes('utrecht') || l.includes('netherlands') || hasWord(l, ['nl'])) return `🇳🇱 ${loc}`
-    if (l.includes('berlin') || l.includes('munich') || l.includes('münchen') || l.includes('frankfurt') || l.includes('hamburg') || l.includes('germany') || l.includes('deutschland') || hasWord(l, ['de'])) return `🇩🇪 ${loc}`
+    if (isGermanyLocation(l)) return `🇩🇪 ${loc}`
     if (l.includes('copenhagen') || l.includes('københavn') || l.includes('kobenhavn') || l.includes('aarhus') || l.includes('denmark') || hasWord(l, ['dk'])) return `🇩🇰 ${loc}`
     if (l.includes('zurich') || l.includes('zürich') || l.includes('geneva') || l.includes('zug') || l.includes('switzerland') || hasWord(l, ['ch'])) return `🇨🇭 ${loc}`
     if (l.includes('london') || l.includes('united kingdom') || hasWord(l, ['uk', 'gb'])) return `🇬🇧 ${loc}`
@@ -529,7 +588,9 @@ function getStatusBadge(status) {
     const labels = {
         applied: 'Başvuruldu', interview: 'Mülakat', offer: 'Teklif 🎉', rejected: 'Red', skipped: 'Atlandı'
     }
-    return `<span class="px-2 py-0.5 rounded text-[10px] font-bold border ${map[status] || ''}">${labels[status] || status}</span>`
+    const cls = Object.prototype.hasOwnProperty.call(map, status) ? map[status] : 'bg-slate-700/40 text-slate-300 border-slate-600'
+    const label = Object.prototype.hasOwnProperty.call(labels, status) ? labels[status] : escapeHtml(status)
+    return `<span class="px-2 py-0.5 rounded text-[10px] font-bold border ${cls}">${label}</span>`
 }
 
 // ── Detail Modal Management ───────────────────────────────────────
@@ -622,11 +683,17 @@ function openDetailModal(id) {
             })
     }
 
-    document.getElementById('modal-apply-link').href = safeUrl(j.url)
+    document.getElementById('modal-apply-link').href = safeRawUrl(j.url)
     document.getElementById('modal-delete-btn').onclick = () => {
         deleteSingleJob(j.id)
         closeDetailModal()
     }
+
+    modalSessionId++
+    activeLoadingReqId = 0
+    tailorReqSeq++
+    interviewReqSeq++
+    outreachReqSeq++
 
     currentTailorData = null
     currentInterviewData = null
@@ -659,7 +726,7 @@ function openDetailModal(id) {
     const outreachBtnText = document.getElementById('modal-outreach-btn-text')
     if (outreachBtn && outreachBtnText) {
         outreachBtn.disabled = false
-        outreachBtnText.textContent = j.has_cold_outreach ? 'View Outreach' : 'Cold Outreach'
+        outreachBtnText.textContent = j.has_cold_outreach ? 'Outreach Görüntüle' : 'Outreach'
     }
 
     document.getElementById('detail-modal').classList.remove('hidden')
@@ -687,6 +754,14 @@ function resetTailorAndInterviewDOM() {
     if (banner) banner.classList.add('hidden')
     const warnText = document.getElementById('tailor-warning-text')
     if (warnText) warnText.innerHTML = ''
+
+    const strategyCard = document.getElementById('tailor-fit-strategy-card')
+    if (strategyCard) strategyCard.classList.add('hidden')
+    const strategyText = document.getElementById('tailor-fit-strategy-text')
+    if (strategyText) strategyText.textContent = ''
+
+    const loading = document.getElementById('tailor-loading')
+    if (loading) loading.classList.add('hidden')
 
     const outreachBanner = document.getElementById('outreach-warning-banner')
     if (outreachBanner) outreachBanner.classList.add('hidden')
@@ -722,18 +797,41 @@ function resetTailorAndInterviewDOM() {
 function closeDetailModal() {
     document.getElementById('detail-modal').classList.add('hidden')
     document.body.style.overflow = 'auto'
+    modalSessionId++
+    activeLoadingReqId = 0
     STATE.selectedJob = null
     currentTailorData = null
     currentInterviewData = null
     currentOutreachData = null
 }
 
-// ── ATS Tailor, Cover Letter, Interview Prep & Cold Outreach ───────
+// ── ATS Tailor, Cover Letter, Interview Prep & Outreach ────────────
 let activeTailorTab = 'letter'
 let currentTailorData = null
 let currentInterviewData = null
 let currentOutreachData = null
 let copyFeedbackTimer = null
+let modalSessionId = 0
+let activeLoadingReqId = 0
+let tailorReqSeq = 0
+let interviewReqSeq = 0
+let outreachReqSeq = 0
+
+function isActiveModalJob(jobId, sessionId) {
+    return Boolean(STATE.selectedJob && STATE.selectedJob.id === jobId && sessionId === modalSessionId)
+}
+
+function syncFitStrategyVisibility(tab) {
+    const card = document.getElementById('tailor-fit-strategy-card')
+    if (!card) return
+    const isTailorTab = tab === 'letter' || tab === 'cv' || tab === 'keywords'
+    const hasStrategy = Boolean(currentTailorData && (currentTailorData.fit_strategy || '').trim())
+    if (isTailorTab && hasStrategy) {
+        card.classList.remove('hidden')
+    } else {
+        card.classList.add('hidden')
+    }
+}
 
 function refreshActiveKit() {
     if (activeTailorTab === 'interview') {
@@ -772,10 +870,14 @@ function openOutreachTab() {
 async function generateTailoredAssets(force = false, targetTab = 'letter') {
     if (!STATE.selectedJob) return
     const jobId = STATE.selectedJob.id
+    const sessionId = modalSessionId
+    const reqSeq = ++tailorReqSeq
+    const myLoadingId = ++activeLoadingReqId
     const container = document.getElementById('modal-tailor-container')
     const loading = document.getElementById('tailor-loading')
     const loadingTitle = document.getElementById('tailor-loading-title')
     const loadingDesc = document.getElementById('tailor-loading-desc')
+    const strategyCard = document.getElementById('tailor-fit-strategy-card')
     const contentLetter = document.getElementById('tailor-content-letter')
     const contentCv = document.getElementById('tailor-content-cv')
     const contentKw = document.getElementById('tailor-content-keywords')
@@ -787,8 +889,9 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
     try {
         container.classList.remove('hidden')
         loading.classList.remove('hidden')
-        if (loadingTitle) loadingTitle.textContent = 'Gemini ATS Optimizasyonu Yapıyor...'
-        if (loadingDesc) loadingDesc.textContent = 'İlanın 4000 karakterlik açıklaması ve Master CV profiliniz taranıyor; nokta atışı Cover Letter ve CV başarı maddeleri hazırlanıyor.'
+        if (strategyCard) strategyCard.classList.add('hidden')
+        if (loadingTitle) loadingTitle.textContent = 'AI ATS Optimizasyonu Yapıyor...'
+        if (loadingDesc) loadingDesc.textContent = 'İlanın açıklaması ve Master CV profiliniz taranıyor; nokta atışı Cover Letter ve CV başarı maddeleri hazırlanıyor.'
         contentLetter.classList.add('hidden')
         contentCv.classList.add('hidden')
         contentKw.classList.add('hidden')
@@ -800,7 +903,7 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
         container.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 
         const data = await API.tailorJob(jobId, force)
-        if (!STATE.selectedJob || STATE.selectedJob.id !== jobId) return
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== tailorReqSeq) return
         currentTailorData = data
 
         STATE.selectedJob.has_tailored = true
@@ -811,31 +914,45 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
 
         renderTailoredData(data)
         const tabToOpen = (targetTab && targetTab !== 'interview' && targetTab !== 'outreach') ? targetTab : 'letter'
-        renderTabView(tabToOpen)
+        if (myLoadingId === activeLoadingReqId) {
+            renderTabView(tabToOpen)
+        }
 
         if (!data.cached || force) {
             toast('ATS CV & Ön Yazı başarıyla üretildi!', 'success')
         }
     } catch (err) {
         console.error('Tailor error:', err)
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== tailorReqSeq) return
         toast(`Üretim başarısız: ${err.message}`, 'error')
-        if (currentInterviewData) renderTabView('interview')
-        else if (currentOutreachData) renderTabView('outreach')
-        else container.classList.add('hidden')
+        if (myLoadingId === activeLoadingReqId) {
+            if (currentInterviewData) renderTabView('interview')
+            else if (currentOutreachData) renderTabView('outreach')
+            else container.classList.add('hidden')
+        }
     } finally {
-        loading.classList.add('hidden')
-        if (btn) btn.disabled = false
-        if (btnText) btnText.textContent = (STATE.selectedJob && STATE.selectedJob.has_tailored) ? 'Başvuru Kitini Göster (Hazır)' : 'ATS CV & Ön Yazı Üret'
+        if (!isActiveModalJob(jobId, sessionId)) return
+        if (myLoadingId === activeLoadingReqId) {
+            loading.classList.add('hidden')
+        }
+        if (reqSeq === tailorReqSeq) {
+            if (btn) btn.disabled = false
+            if (btnText) btnText.textContent = STATE.selectedJob.has_tailored ? 'Başvuru Kitini Göster (Hazır)' : 'ATS CV & Ön Yazı Üret'
+        }
     }
 }
 
 async function generateInterviewPrep(force = false, switchAfter = true) {
     if (!STATE.selectedJob) return
     const jobId = STATE.selectedJob.id
+    const sessionId = modalSessionId
+    const reqSeq = ++interviewReqSeq
+    const myLoadingId = switchAfter ? ++activeLoadingReqId : 0
     const container = document.getElementById('modal-tailor-container')
     const loading = document.getElementById('tailor-loading')
     const loadingTitle = document.getElementById('tailor-loading-title')
     const loadingDesc = document.getElementById('tailor-loading-desc')
+    const strategyCard = document.getElementById('tailor-fit-strategy-card')
     const contentLetter = document.getElementById('tailor-content-letter')
     const contentCv = document.getElementById('tailor-content-cv')
     const contentKw = document.getElementById('tailor-content-keywords')
@@ -848,7 +965,8 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         container.classList.remove('hidden')
         if (switchAfter) {
             loading.classList.remove('hidden')
-            if (loadingTitle) loadingTitle.textContent = 'Gemini Mülakat Hazırlık Kitini Hazırlıyor...'
+            if (strategyCard) strategyCard.classList.add('hidden')
+            if (loadingTitle) loadingTitle.textContent = 'AI Mülakat Hazırlık Kitini Hazırlıyor...'
             if (loadingDesc) loadingDesc.textContent = 'Şirketin teknoloji yığını ve projelerinize özel 3 Teknik + 2 STAR Mülakat Sorusu ve Cevap Rehberi kurgulanıyor.'
             contentLetter.classList.add('hidden')
             contentCv.classList.add('hidden')
@@ -861,7 +979,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         if (intBtnText) intBtnText.textContent = 'Hazırlanıyor...'
 
         const data = await API.interviewPrep(jobId, force)
-        if (!STATE.selectedJob || STATE.selectedJob.id !== jobId) return
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== interviewReqSeq) return
         currentInterviewData = data
 
         STATE.selectedJob.has_interview_prep = true
@@ -871,7 +989,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         if (filtItem) filtItem.has_interview_prep = true
 
         renderInterviewPrepData(data)
-        if (switchAfter) {
+        if (switchAfter && myLoadingId === activeLoadingReqId) {
             renderTabView('interview')
         }
 
@@ -880,24 +998,36 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         }
     } catch (err) {
         console.error('Interview prep error:', err)
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== interviewReqSeq) return
         toast(`Mülakat kiti üretilemedi: ${err.message}`, 'error')
-        if (currentTailorData) renderTabView('letter')
-        else if (currentOutreachData) renderTabView('outreach')
-        else container.classList.add('hidden')
+        if (switchAfter && myLoadingId === activeLoadingReqId) {
+            if (currentTailorData) renderTabView('letter')
+            else if (currentOutreachData) renderTabView('outreach')
+            else container.classList.add('hidden')
+        }
     } finally {
-        loading.classList.add('hidden')
-        if (intBtn) intBtn.disabled = false
-        if (intBtnText) intBtnText.textContent = (STATE.selectedJob && STATE.selectedJob.has_interview_prep) ? 'Mülakat Kiti (Hazır)' : 'Mülakat Kiti'
+        if (!isActiveModalJob(jobId, sessionId)) return
+        if (myLoadingId && myLoadingId === activeLoadingReqId) {
+            loading.classList.add('hidden')
+        }
+        if (reqSeq === interviewReqSeq) {
+            if (intBtn) intBtn.disabled = false
+            if (intBtnText) intBtnText.textContent = STATE.selectedJob.has_interview_prep ? 'Mülakat Kiti (Hazır)' : 'Mülakat Kiti'
+        }
     }
 }
 
 async function generateColdOutreach(force = false, switchAfter = true) {
     if (!STATE.selectedJob) return
     const jobId = STATE.selectedJob.id
+    const sessionId = modalSessionId
+    const reqSeq = ++outreachReqSeq
+    const myLoadingId = switchAfter ? ++activeLoadingReqId : 0
     const container = document.getElementById('modal-tailor-container')
     const loading = document.getElementById('tailor-loading')
     const loadingTitle = document.getElementById('tailor-loading-title')
     const loadingDesc = document.getElementById('tailor-loading-desc')
+    const strategyCard = document.getElementById('tailor-fit-strategy-card')
     const contentLetter = document.getElementById('tailor-content-letter')
     const contentCv = document.getElementById('tailor-content-cv')
     const contentKw = document.getElementById('tailor-content-keywords')
@@ -910,7 +1040,8 @@ async function generateColdOutreach(force = false, switchAfter = true) {
         container.classList.remove('hidden')
         if (switchAfter) {
             loading.classList.remove('hidden')
-            if (loadingTitle) loadingTitle.textContent = 'Gemini Cold Outreach Kitini Hazırlıyor...'
+            if (strategyCard) strategyCard.classList.add('hidden')
+            if (loadingTitle) loadingTitle.textContent = 'AI Outreach Kitini Hazırlıyor...'
             if (loadingDesc) loadingDesc.textContent = 'Hedef karar verici profili, LinkedIn bağlantı notu, DM, Cold Email ve takip mesajı hazırlanıyor.'
             contentLetter.classList.add('hidden')
             contentCv.classList.add('hidden')
@@ -923,7 +1054,7 @@ async function generateColdOutreach(force = false, switchAfter = true) {
         if (outreachBtnText) outreachBtnText.textContent = 'Hazırlanıyor...'
 
         const data = await API.outreachJob(jobId, force)
-        if (!STATE.selectedJob || STATE.selectedJob.id !== jobId) return
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== outreachReqSeq) return
         currentOutreachData = data
 
         STATE.selectedJob.has_cold_outreach = true
@@ -933,23 +1064,31 @@ async function generateColdOutreach(force = false, switchAfter = true) {
         if (filtItem) filtItem.has_cold_outreach = true
 
         renderOutreachData(data)
-        if (switchAfter) {
+        if (switchAfter && myLoadingId === activeLoadingReqId) {
             renderTabView('outreach')
         }
 
         if (!data.cached || force) {
-            toast('✉️ Cold Outreach kiti başarıyla üretildi!', 'success')
+            toast('✉️ Outreach kiti başarıyla üretildi!', 'success')
         }
     } catch (err) {
-        console.error('Cold outreach error:', err)
-        toast(`Cold outreach üretilemedi: ${err.message}`, 'error')
-        if (currentTailorData) renderTabView('letter')
-        else if (currentInterviewData) renderTabView('interview')
-        else container.classList.add('hidden')
+        console.error('Outreach error:', err)
+        if (!isActiveModalJob(jobId, sessionId) || reqSeq !== outreachReqSeq) return
+        toast(`Outreach üretilemedi: ${err.message}`, 'error')
+        if (switchAfter && myLoadingId === activeLoadingReqId) {
+            if (currentTailorData) renderTabView('letter')
+            else if (currentInterviewData) renderTabView('interview')
+            else container.classList.add('hidden')
+        }
     } finally {
-        loading.classList.add('hidden')
-        if (outreachBtn) outreachBtn.disabled = false
-        if (outreachBtnText) outreachBtnText.textContent = (STATE.selectedJob && STATE.selectedJob.has_cold_outreach) ? 'View Outreach' : 'Cold Outreach'
+        if (!isActiveModalJob(jobId, sessionId)) return
+        if (myLoadingId && myLoadingId === activeLoadingReqId) {
+            loading.classList.add('hidden')
+        }
+        if (reqSeq === outreachReqSeq) {
+            if (outreachBtn) outreachBtn.disabled = false
+            if (outreachBtnText) outreachBtnText.textContent = STATE.selectedJob.has_cold_outreach ? 'Outreach Görüntüle' : 'Outreach'
+        }
     }
 }
 
@@ -963,6 +1102,18 @@ function renderTailoredData(data) {
         } else {
             banner.classList.add('hidden')
             warnText.innerHTML = ''
+        }
+    }
+
+    const strategyCard = document.getElementById('tailor-fit-strategy-card')
+    const strategyText = document.getElementById('tailor-fit-strategy-text')
+    if (strategyCard && strategyText) {
+        const strategy = (data.fit_strategy || '').trim()
+        strategyText.textContent = strategy
+        if (!strategy) {
+            strategyCard.classList.add('hidden')
+        } else {
+            syncFitStrategyVisibility(activeTailorTab)
         }
     }
 
@@ -1142,6 +1293,8 @@ function renderTabView(tab) {
     if (copyLabel) {
         copyLabel.textContent = getCopyLabelForTab(tab)
     }
+
+    syncFitStrategyVisibility(tab)
 }
 
 async function copyActiveTailorTab() {
@@ -1252,27 +1405,33 @@ document.addEventListener('keydown', (e) => {
 
 // ── Single Job Deletion ───────────────────────────────────────────
 async function deleteSingleJob(id) {
+    const card = document.getElementById(`card-${id}`) || document.getElementById(`kanban-card-${id}`)
     try {
-        const card = document.getElementById(`card-${id}`) || document.getElementById(`kanban-card-${id}`)
         if (card) {
-            card.style.opacity = '0'
-            card.style.transform = 'scale(0.95)'
-            setTimeout(() => card.remove(), 200)
+            card.style.opacity = '0.4'
+            card.style.transform = 'scale(0.98)'
         }
 
         await API.deleteJob(id)
         
         STATE.rawJobs = STATE.rawJobs.filter(x => x.id !== id)
         STATE.filteredJobs = STATE.filteredJobs.filter(x => x.id !== id)
+        recomputeStatsFromRawJobs()
         updateCategoryCounts()
         updateStatsNavbar()
         if (STATE.viewMode === 'kanban') {
             renderKanban()
+        } else {
+            renderJobs()
         }
         
         toast('İlan başarıyla silindi', 'success')
     } catch (err) {
         console.error('Silme başarısız:', err)
+        if (card) {
+            card.style.opacity = ''
+            card.style.transform = ''
+        }
         toast(`İlan silinemedi: ${err.message}`, 'error')
         load(false)
     }
@@ -1293,9 +1452,18 @@ async function executeClearAll() {
         await API.clearAll()
         STATE.rawJobs = []
         STATE.filteredJobs = []
+        STATE.page = 1
+        if (STATE.selectedJob) closeDetailModal()
+        recomputeStatsFromRawJobs()
         updateCategoryCounts()
-        renderJobs()
         updateStatsNavbar()
+        if (STATE.viewMode === 'kanban') {
+            renderJobs()
+            renderKanban()
+        } else {
+            renderKanban()
+            renderJobs()
+        }
         toast('Tüm ilanlar başarıyla temizlendi', 'success')
     } catch (err) {
         console.error('Tümü temizlenemedi:', err)
@@ -1473,10 +1641,11 @@ async function updateJobStatus(id, newStatus) {
         const targetFiltered = STATE.filteredJobs.find(x => x.id === id)
         if (targetFiltered) targetFiltered.status = newStatus
 
-        if (STATE.status) {
+        recomputeStatsFromRawJobs()
+        updateCategoryCounts()
+
+        if (STATE.status || STATE.viewMode === 'kanban') {
             applyFilters(false)
-        } else if (STATE.viewMode === 'kanban') {
-            renderKanban()
         } else {
             const card = document.getElementById(`card-${id}`)
             if (card && targetRaw) {
@@ -1566,7 +1735,7 @@ function matchesKanbanCity(j, code) {
     if (code === 'tr') return isTurkeyJob(j)
     if (code === 'be') return loc.includes('brussel') || loc.includes('bruxelles') || loc.includes('belgium') || hasWord(loc, ['be'])
     if (code === 'nl') return loc.includes('amsterdam') || loc.includes('rotterdam') || loc.includes('eindhoven') || loc.includes('utrecht') || loc.includes('netherlands') || hasWord(loc, ['nl'])
-    if (code === 'de') return loc.includes('berlin') || loc.includes('munich') || loc.includes('münchen') || loc.includes('frankfurt') || loc.includes('hamburg') || loc.includes('germany') || loc.includes('deutschland') || hasWord(loc, ['de'])
+    if (code === 'de') return isGermanyLocation(loc)
     if (code === 'dk') return loc.includes('copenhagen') || loc.includes('københavn') || loc.includes('kobenhavn') || loc.includes('aarhus') || loc.includes('denmark') || hasWord(loc, ['dk'])
     if (code === 'remote') return loc.includes('remote')
     return true
@@ -1734,13 +1903,17 @@ function safeJsId(id) {
     return String(id).replace(/[^a-zA-Z0-9_-]/g, '')
 }
 
-function safeUrl(raw) {
+function safeRawUrl(raw) {
     if (!raw) return '#'
     try {
         const u = new URL(String(raw), window.location.origin)
         if (u.protocol === 'http:' || u.protocol === 'https:') {
-            return escapeHtml(u.href)
+            return u.href
         }
     } catch (_) {}
     return '#'
+}
+
+function safeUrl(raw) {
+    return escapeHtml(safeRawUrl(raw))
 }

@@ -15,7 +15,12 @@ from bs4 import BeautifulSoup
 
 from scraper.models.job import Job
 from scraper.sources.base import BaseSource
-from scraper.sources.filters import is_rejected_title, is_target_location, is_tech_title
+from scraper.sources.filters import (
+    has_tech_keyword,
+    is_rejected_title,
+    is_target_location,
+    is_tech_title,
+)
 
 logger = logging.getLogger("scraper.arbeitnow")
 
@@ -82,9 +87,14 @@ class ArbeitnowSource(BaseSource):
                     if external_id in seen_ids:
                         continue
 
-                    # Yalnızca teknoloji/yazılım/mühendislik odaklı pozisyonları kabul et
-                    combined_text = f"{title.lower()} {' '.join(tags)}"
-                    if is_rejected_title(title) or not is_tech_title(combined_text, desc):
+                    # Red kontrolü yalnızca başlık (title) üzerinde yapılır;
+                    # tags içindeki genel kategori etiketleri ("sales", "support", "marketing")
+                    # temiz bir yazılım başlığını elemesin. Tags yalnızca pozitif tech sinyali için kullanılır.
+                    if is_rejected_title(title):
+                        continue
+                    tags_text = " ".join(tags)
+                    desc_with_tags = f"{desc}\n{tags_text}".strip() if tags_text else desc
+                    if not (is_tech_title(title, desc_with_tags) or has_tech_keyword(tags_text)):
                         continue
 
                     if remote and not loc:

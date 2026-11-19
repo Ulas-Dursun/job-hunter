@@ -26,6 +26,7 @@ func NewRedisClient(ctx context.Context, addr string, cfg *config.RedisConfig) (
 	})
 
 	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("redis ping failed — is the container running?: %w", err)
 	}
 

@@ -60,14 +60,27 @@ const baseJobColumns = `
 // Tam metin modal açılınca GET /api/jobs/{id} ile çekilir; böylece 30 sn'lik yenilemede ~1.7MB yerine ~1MB'dan az veri taşınır.
 var listJobColumns = strings.Replace(baseJobColumns, "COALESCE(description, '')", "left(COALESCE(description, ''), 2000)", 1)
 
-// ListJobs returns jobs matching the given filter, sorted and paginated.
-func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, error) {
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLikePattern, PostgreSQL ILIKE kalıplarındaki özel wildcard karakterlerini (\, %, _) kaçırır.
+func escapeLikePattern(s string) string {
+	return likeEscaper.Replace(s)
+}
+
+func escapeSearchParam(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	escaped := escapeLikePattern(*p)
+	return &escaped
+}
+
+func buildListJobsQuery(sortByDate bool) string {
 	orderClause := "ORDER BY match_score DESC NULLS LAST, scraped_at DESC"
-	if f.SortByDate {
+	if sortByDate {
 		orderClause = "ORDER BY scraped_at DESC, match_score DESC NULLS LAST"
 	}
-
-	query := fmt.Sprintf(`
+	return fmt.Sprintf(`
 		SELECT %s
 		FROM jobs
 		WHERE match_score IS NOT NULL
@@ -75,20 +88,39 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 		  AND ($2::text   IS NULL OR ai_action = $2::text)
 		  AND ($3::text   IS NULL OR role_family = $3::text)
 		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
-		  AND ($5::text   IS NULL OR title ILIKE '%%' || $5::text || '%%' OR company ILIKE '%%' || $5::text || '%%')
+		  AND ($5::text   IS NULL OR title ILIKE '%%' || $5::text || '%%' ESCAPE '\' OR company ILIKE '%%' || $5::text || '%%' ESCAPE '\')
 		%s
 		LIMIT $6::int OFFSET $7::int
 	`, listJobColumns, orderClause)
+}
+
+const countJobsQuery = `
+		SELECT COUNT(*)
+		FROM jobs
+		WHERE match_score IS NOT NULL
+		  AND ($1::text   IS NULL OR status = $1::text)
+		  AND ($2::text   IS NULL OR ai_action = $2::text)
+		  AND ($3::text   IS NULL OR role_family = $3::text)
+		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
+		  AND ($5::text   IS NULL OR title ILIKE '%' || $5::text || '%' ESCAPE '\' OR company ILIKE '%' || $5::text || '%' ESCAPE '\')
+	`
+
+const updateStatusQuery = `UPDATE jobs SET status = $1::text, updated_at = NOW() WHERE id = $2::uuid`
+
+// ListJobs returns jobs matching the given filter, sorted and paginated.
+func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, error) {
+	query := buildListJobsQuery(f.SortByDate)
+	searchParam := escapeSearchParam(f.Search)
 
 	rows, err := r.pool.Query(ctx, query,
-		f.Status, f.Action, f.RoleFamily, f.MinScore, f.Search, f.Limit, f.Offset,
+		f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam, f.Limit, f.Offset,
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing jobs: %w", err)
 	}
 	defer rows.Close()
 
-	var jobs []JobDTO
+	jobs := make([]JobDTO, 0)
 	for rows.Next() {
 		var j JobDTO
 		var rawBreakdown []byte
@@ -125,19 +157,10 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 // countJobs returns the total number of jobs matching the filter,
 // ignoring pagination — used for the "Total: N" UI element.
 func (r *Repository) countJobs(ctx context.Context, f JobFilter) (int, error) {
-	query := `
-		SELECT COUNT(*)
-		FROM jobs
-		WHERE match_score IS NOT NULL
-		  AND ($1::text   IS NULL OR status = $1::text)
-		  AND ($2::text   IS NULL OR ai_action = $2::text)
-		  AND ($3::text   IS NULL OR role_family = $3::text)
-		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
-		  AND ($5::text   IS NULL OR title ILIKE '%' || $5::text || '%' OR company ILIKE '%' || $5::text || '%')
-	`
 	var total int
-	err := r.pool.QueryRow(ctx, query,
-		f.Status, f.Action, f.RoleFamily, f.MinScore, f.Search,
+	searchParam := escapeSearchParam(f.Search)
+	err := r.pool.QueryRow(ctx, countJobsQuery,
+		f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam,
 	).Scan(&total)
 	return total, err
 }
@@ -184,10 +207,7 @@ func (r *Repository) UpdateStatus(ctx context.Context, id, status string) error 
 		return fmt.Errorf("%w: %s", ErrInvalidStatus, status)
 	}
 
-	tag, err := r.pool.Exec(ctx,
-		`UPDATE jobs SET status = $1::text WHERE id = $2::uuid`,
-		status, id,
-	)
+	tag, err := r.pool.Exec(ctx, updateStatusQuery, status, id)
 	if err != nil {
 		return fmt.Errorf("updating status for job %s: %w", id, err)
 	}
@@ -291,7 +311,7 @@ func (r *Repository) topCompanies(ctx context.Context) ([]CompanyDTO, error) {
 	}
 	defer rows.Close()
 
-	var companies []CompanyDTO
+	companies := make([]CompanyDTO, 0)
 	for rows.Next() {
 		var c CompanyDTO
 		if err := rows.Scan(&c.Company, &c.JobCount, &c.AvgScore); err != nil {

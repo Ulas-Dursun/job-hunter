@@ -32,6 +32,8 @@ class RedisProducer:
         self._dedup_key    = dedup_set_key
         self._ttl          = max(1, int(ttl_days)) * SECONDS_PER_DAY
         self._content_ttl  = CONTENT_DEDUP_DAYS * SECONDS_PER_DAY
+        self.last_batch_errors = 0
+        self.total_errors      = 0
 
     def _is_duplicate(self, job: Job) -> tuple[bool, list[str]]:
         """
@@ -88,24 +90,29 @@ class RedisProducer:
         """
         Job listesini toplu yayınlar.
 
+        Redis yazma hataları duplicate (skipped) sayacına karıştırılmaz;
+        ayrı hata sayacında (self.last_batch_errors / self.total_errors) izlenir.
+
         Returns:
             (published_count, skipped_count)
         """
-        published = skipped = 0
+        published = skipped = failed = 0
         for job in jobs:
             try:
                 ok = self.publish(job)
             except Exception as exc:
                 logger.error("publish failed for %s — %s: %s", job.company, job.title, exc)
-                skipped += 1
+                failed += 1
                 continue
             if ok:
                 published += 1
             else:
                 skipped += 1
 
+        self.last_batch_errors = failed
+        self.total_errors += failed
         logger.info(
-            "batch done  total=%d  published=%d  skipped=%d",
-            len(jobs), published, skipped,
+            "batch done  total=%d  published=%d  skipped=%d  errors=%d",
+            len(jobs), published, skipped, failed,
         )
         return published, skipped

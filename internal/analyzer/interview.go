@@ -127,15 +127,14 @@ func buildInterviewLocationStrategy(masterProfile string) string {
 }
 
 func parseInterviewResult(text string) (*InterviewPrepAssets, error) {
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start == -1 || end == -1 || end < start {
-		return nil, fmt.Errorf("no valid JSON found in interview prep response")
+	jsonStr, err := extractJSONObject(text)
+	if err != nil {
+		return nil, fmt.Errorf("no valid JSON found in interview prep response: %w", err)
 	}
 
 	var result InterviewPrepAssets
-	if err := json.Unmarshal([]byte(text[start:end+1]), &result); err != nil {
-		slog.Error("failed to unmarshal interview prep json", "raw", text[start:end+1])
+	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
+		slog.Error("failed to unmarshal interview prep json", "raw", truncateUTF8(jsonStr, 400))
 		return nil, fmt.Errorf("unmarshaling interview prep json: %w", err)
 	}
 

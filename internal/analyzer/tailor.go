@@ -314,15 +314,14 @@ func parseTailoredResult(text string, customUnowned ...string) (*TailoredAssets,
 }
 
 func parseTailoredResultWithAllowlist(text string, ownedSkills map[string]bool, customUnowned ...string) (*TailoredAssets, error) {
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start == -1 || end == -1 || end < start {
-		return nil, fmt.Errorf("no valid JSON found in response")
+	jsonStr, err := extractJSONObject(text)
+	if err != nil {
+		return nil, fmt.Errorf("no valid JSON found in response: %w", err)
 	}
 
 	var result TailoredAssets
-	if err := json.Unmarshal([]byte(text[start:end+1]), &result); err != nil {
-		slog.Error("failed to unmarshal tailored json", "raw", text[start:end+1])
+	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
+		slog.Error("failed to unmarshal tailored json", "raw", truncateUTF8(jsonStr, 400))
 		return nil, fmt.Errorf("unmarshaling tailored json: %w", err)
 	}
 

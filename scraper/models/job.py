@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse
 
 
 @dataclass
@@ -40,8 +40,6 @@ class Job:
         - LinkedIn: '/jobs/view/<id>' yolunu normalize eder, query string'i temizler.
         - Diğer kaynaklar: source + external_id veya canonical host+path üzerinden deterministik hash üretir.
         """
-        from urllib.parse import urlparse, parse_qs
-
         parsed = urlparse(self.url)
         netloc = (parsed.netloc or "").lower()
         path = (parsed.path or "").rstrip("/")

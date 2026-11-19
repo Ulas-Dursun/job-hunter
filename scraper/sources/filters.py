@@ -13,18 +13,21 @@ import re
 
 TECH_TITLE_KEYWORDS = [
     "developer", "engineer", "software", "backend", "frontend", "fullstack", "full-stack", "full stack",
-    "programmer", "geliştirici", "mühendis", "yazılım", "bilişim",
-    "devops", "cloud", "platform", "sre", "site reliability",
+    "programmer", "geliştirici", "mühendis", "yazılım", "yazilim", "bilişim",
+    "devops", "devsecops", "cloud", "platform", "sre", "site reliability",
     "infrastructure", "sysadmin", "systems",
-    "data", "data analyst", "analytics", "business intelligence", "bi analyst", "bi developer",
+    "data", "data analyst", "analytics", "analytics engineer", "business intelligence",
+    "bi analyst", "bi developer", "bi specialist", "bi engineer",
     "technical analyst", "systems analyst", "security analyst", "soc analyst", "database", "dba",
     "golang", "python", "java", "rust", "c++", "sql",
     "cns", "avionics", "atm", "asterix", "surveillance",
-    "genç yetenek", "mt programı", "management trainee", "uzman yardımcısı",
+    "genç yetenek", "mt programı", "mt programi", "management trainee", "uzman yardımcısı", "uzman yardimcisi",
     "security", "cybersecurity", "siber güvenlik",
     "scientist", "machine learning", "ml", "mlops", "ai",
-    "artificial intelligence", "veri", "veri analisti", "veri bilimci", "iş zekası", "sistem analisti", "yapay zeka",
-    "solutions engineer", "integration", "automation",
+    "artificial intelligence", "veri", "veri analisti", "veri bilimci",
+    "iş zekası", "iş zekasi", "iş zekâsı", "iş zekâsi", "sistem analisti", "yapay zeka",
+    "solutions engineer", "solution engineer", "support engineer", "forward deployed",
+    "integration", "automation",
 ]
 
 ENTRY_SIGNALS = [
@@ -88,11 +91,32 @@ _REJECT_RE = re.compile(
 )
 
 
+def normalize_text(text: str) -> str:
+    """Lowercasing öncesi Türkçe büyük İ harfini normalize eder ('İ' -> 'i')."""
+    if not text:
+        return ""
+    return text.replace("İ", "i").replace("I\u0307", "i").lower().replace("i\u0307", "i")
+
+
 def is_rejected_title(title: str) -> bool:
     """Başlık bariz Senior/Lead/Manager, Staj veya Satış/İK/Hukuk ise True döner."""
     if not title:
         return True
-    return _REJECT_RE.search(title.lower()) is not None
+    return _REJECT_RE.search(normalize_text(title)) is not None
+
+
+def has_tech_keyword(text: str) -> bool:
+    """Metinde (red kontrolü uygulamadan) yalnızca pozitif teknoloji/analitik terimi arar."""
+    if not text:
+        return False
+    return _TECH_RE.search(normalize_text(text)) is not None
+
+
+def has_tech_description(description: str) -> bool:
+    """Açıklamada somut yazılım/veri araçları (Python, SQL, Docker, API vb.) geçiyorsa True döner."""
+    if not description:
+        return False
+    return _DESC_TECH_RE.search(normalize_text(description)) is not None
 
 
 def is_tech_title(title: str, description: str = "") -> bool:
@@ -106,8 +130,8 @@ def is_tech_title(title: str, description: str = "") -> bool:
     """
     if not title or is_rejected_title(title):
         return False
-    t = title.lower()
-    d = (description or "").lower()
+    t = normalize_text(title)
+    d = normalize_text(description or "")
 
     # 1) Başlıkta doğrudan teknoloji / veri / analitik / bilişim terimi varsa geçer
     if _TECH_RE.search(t):
@@ -182,7 +206,7 @@ def is_target_location(location: str) -> bool:
     if not location or not location.strip():
         return False
 
-    loc_lower = location.lower()
+    loc_lower = normalize_text(location)
     has_geo_target = any(has_word(loc_lower, ind) for ind in _GEO_TARGET_INDICATORS)
     if has_geo_target:
         return True

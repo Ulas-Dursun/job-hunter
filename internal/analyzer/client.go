@@ -271,19 +271,21 @@ func (c *LLMClient) Generate(ctx context.Context, prompt string, maxTokens int, 
 			}
 
 			if sawRetryable {
-				unit := c.baseBackoff
-				if unit <= 0 {
-					unit = 3 * time.Second
-				}
-				backoff := time.Duration(round+1) * unit
-				slog.Warn("ai failover: tüm istasyonlar meşgul (429/503), bekleniyor...",
-					"round", round+1,
-					"wait", backoff.String(),
-				)
-				select {
-				case <-time.After(backoff):
-				case <-ctx.Done():
-					return "", ctx.Err()
+				if round+1 < maxRounds {
+					unit := c.baseBackoff
+					if unit <= 0 {
+						unit = 3 * time.Second
+					}
+					backoff := time.Duration(round+1) * unit
+					slog.Warn("ai failover: tüm istasyonlar meşgul (429/503), bekleniyor...",
+						"round", round+1,
+						"wait", backoff.String(),
+					)
+					select {
+					case <-time.After(backoff):
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
 				}
 			} else {
 				return "", err
@@ -394,7 +396,10 @@ func (c *LLMClient) callGroq(ctx context.Context, ep providerEndpoint, prompt st
 		},
 	}
 
-	bodyBytes, _ := json.Marshal(reqBody)
+	bodyBytes, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("marshaling %s payload: %w", ep.provider, err)
+	}
 
 	targetURL := ep.baseURL
 	if targetURL == "" {

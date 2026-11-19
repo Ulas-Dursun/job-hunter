@@ -18,6 +18,11 @@ from scraper.sources.filters import is_tech_title
 
 logger = logging.getLogger("scraper.techcareer")
 
+_NEXT_DATA_RE = re.compile(
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+    re.DOTALL,
+)
+
 
 def clean_html(text: str) -> str:
     if not text:
@@ -50,7 +55,7 @@ class TechcareerSource(BaseSource):
                 logger.warning("techcareer returned status %d", r.status_code)
                 return jobs
 
-            m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', r.text)
+            m = _NEXT_DATA_RE.search(r.text)
             if not m:
                 logger.warning("techcareer __NEXT_DATA__ not found")
                 return jobs
@@ -114,7 +119,7 @@ class TechcareerSource(BaseSource):
             r = self.session.get(job_url, timeout=10)
             if r.status_code != 200:
                 return ""
-            m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', r.text)
+            m = _NEXT_DATA_RE.search(r.text)
             if not m:
                 return ""
             data = json.loads(m.group(1))
@@ -123,5 +128,6 @@ class TechcareerSource(BaseSource):
             content = detail.get("content") or {}
             raw_html = content.get("description", "") if isinstance(content, dict) else ""
             return clean_html(raw_html)
-        except Exception:
+        except Exception as exc:
+            logger.warning("techcareer detail fetch error url=%s err=%s", job_url, exc)
             return ""

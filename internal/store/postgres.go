@@ -9,6 +9,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	pgPoolMaxConns          = 15
+	pgPoolMinConns          = 2
+	pgPoolMaxConnLifetime   = 30 * time.Minute
+	pgPoolMaxConnIdleTime   = 10 * time.Minute
+	pgPoolHealthCheckPeriod = 1 * time.Minute
+
+	retentionTickInterval    = 1 * time.Minute
+	retentionRunInterval     = 24 * time.Hour
+	retentionMinRetryBackoff = 1 * time.Minute
+	retentionMaxRetryBackoff = 30 * time.Minute
+)
+
 // PostgresPool, pgxpool'u sarmalar.
 // pgxpool goroutine-safe'dir — tek bir instance uygulama boyunca paylaşılır.
 // Repository layer bu struct'ı alır, doğrudan pgxpool kullanır.
@@ -19,18 +32,30 @@ type PostgresPool struct {
 // NewPostgresPool, PostgreSQL'e bağlantı pool'u oluşturur ve şema güncellemelerini doğrular.
 // DSN format: "postgres://user:password@host:port/dbname?sslmode=disable"
 func NewPostgresPool(ctx context.Context, dsn string) (*PostgresPool, error) {
-	pool, err := pgxpool.New(ctx, dsn)
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parsing postgres dsn: %w", err)
+	}
+	poolCfg.MaxConns = pgPoolMaxConns
+	poolCfg.MinConns = pgPoolMinConns
+	poolCfg.MaxConnLifetime = pgPoolMaxConnLifetime
+	poolCfg.MaxConnIdleTime = pgPoolMaxConnIdleTime
+	poolCfg.HealthCheckPeriod = pgPoolHealthCheckPeriod
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating postgres connection pool: %w", err)
 	}
 
 	// Gerçekten bağlanabildiğimizi doğrula — sadece parse başarısı yetmez
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer pingCancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("postgres ping failed — is the container running?: %w", err)
 	}
 
-	// Idempotent şema kontrolü (Migration 002 kolonlarının her ortamda varlığını garanti eder)
+	// Idempotent şema kontrolü (Migration 001/002/003 kolonları, index ve trigger'ların her ortamda varlığını garanti eder)
 	if err := ensureSchema(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ensuring database schema: %w", err)
@@ -83,41 +108,99 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE INDEX IF NOT EXISTS idx_jobs_scraped_at ON jobs (scraped_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs (source);
 		CREATE INDEX IF NOT EXISTS idx_jobs_role_family ON jobs (role_family);
+		CREATE INDEX IF NOT EXISTS idx_jobs_norm_company_title ON jobs (LOWER(company), LOWER(title));
 
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cover_letter TEXT;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS tailored_cv JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS interview_prep JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS score_breakdown JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cold_outreach JSONB;
+
+		CREATE OR REPLACE FUNCTION set_updated_at()
+		RETURNS TRIGGER AS $$
+		BEGIN
+			NEW.updated_at = NOW();
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+
+		DROP TRIGGER IF EXISTS trigger_jobs_updated_at ON jobs;
+		CREATE TRIGGER trigger_jobs_updated_at
+			BEFORE UPDATE ON jobs
+			FOR EACH ROW
+			EXECUTE FUNCTION set_updated_at();
 	`)
 	return err
 }
 
 // StartRetentionCleaner, veritabanının zamanla eski ve düşük skorlu gürültü ilanlarla
-// şişmesini önlemek için başlangıçta ve her 24 saatte bir güvenli temizlik (auto-prune) yapar:
+// şişmesini önlemek için arka planda güvenli temizlik (auto-prune) başlatır.
+func (p *PostgresPool) StartRetentionCleaner(ctx context.Context) {
+	go p.RunRetentionCleaner(ctx)
+}
+
+// RunRetentionCleaner, başlangıçta ve her 24 saatte bir güvenli temizlik (auto-prune) yapar:
 // - 14+ günlük ve match_score < 6.0 (veya NULL) olanlar
 // - 21+ günlük ve match_score < 7.0 olanlar
 // Başvurulan (applied), mülakat (interview), teklif (offer), >= 7.0 skorlu veya
 // CV/Mülakat kiti üretilmiş hiçbir ilana dokunmaz.
-func (p *PostgresPool) StartRetentionCleaner(ctx context.Context) {
-	go func() {
-		p.pruneOldLowScoreJobs(ctx)
+// macOS uyku modunda monotonic clock donmasını aşmak için 1 dakikalık ticker + wall-clock kontrolü kullanır.
+func (p *PostgresPool) RunRetentionCleaner(ctx context.Context) {
+	var lastRun time.Time
+	var nextRetry time.Time
+	var retryBackoff time.Duration
 
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				p.pruneOldLowScoreJobs(ctx)
+	runOnce := func(now time.Time) {
+		nowWall := now.Round(0)
+		if p.pruneOldLowScoreJobs(ctx) {
+			lastRun = nowWall
+			retryBackoff = 0
+			nextRetry = time.Time{}
+			return
+		}
+		if retryBackoff <= 0 {
+			retryBackoff = retentionMinRetryBackoff
+		} else {
+			retryBackoff *= 2
+			if retryBackoff > retentionMaxRetryBackoff {
+				retryBackoff = retentionMaxRetryBackoff
 			}
 		}
-	}()
+		nextRetry = nowWall.Add(retryBackoff)
+	}
+
+	runOnce(time.Now())
+
+	ticker := time.NewTicker(retentionTickInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			nowWall := time.Now().Round(0)
+			if !shouldRunRetention(nowWall, lastRun, retentionRunInterval) {
+				continue
+			}
+			if !nextRetry.IsZero() && nowWall.Before(nextRetry) {
+				continue
+			}
+			runOnce(nowWall)
+		}
+	}
 }
 
-func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) {
+// shouldRunRetention, monotonic clock okumasını soyarak gerçek wall-clock zamanı üzerinden
+// belirtilen aralığın geçip geçmediğini kontrol eder (Mac uyku modu uyumlu).
+func shouldRunRetention(now, lastRun time.Time, interval time.Duration) bool {
+	if lastRun.IsZero() {
+		return true
+	}
+	return now.Round(0).Sub(lastRun.Round(0)) >= interval
+}
+
+func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) bool {
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM jobs
 		WHERE status IN ('new', 'skipped')
@@ -132,12 +215,15 @@ func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) {
 		  )
 	`)
 	if err != nil {
-		slog.Warn("db auto-retention cleanup failed", "error", err)
-		return
+		if ctx.Err() == nil {
+			slog.Warn("db auto-retention cleanup failed", "error", err)
+		}
+		return false
 	}
 	if deleted := tag.RowsAffected(); deleted > 0 {
 		slog.Info("db auto-retention cleanup completed (eski düşük skorlu gürültü ilanlar temizlendi)", "deleted_rows", deleted)
 	}
+	return true
 }
 
 // Pool, raw pgxpool'u döndürür.

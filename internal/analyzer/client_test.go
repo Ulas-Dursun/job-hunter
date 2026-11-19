@@ -972,3 +972,128 @@ func TestTailorAndInterview_RetryNextEndpointOnMalformedJSON(t *testing.T) {
 		}
 	})
 }
+
+func TestAnalyze_ReturnsPermanentErrMalformedAIOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"totally broken non-json output"}}]}`))
+	}))
+	defer srv.Close()
+
+	ga := &GeminiAnalyzer{
+		client: &LLMClient{
+			endpoints: []providerEndpoint{
+				{provider: ProviderGroq, apiKey: "k1", model: "m1", baseURL: srv.URL, label: "ep1"},
+				{provider: ProviderGroq, apiKey: "k2", model: "m2", baseURL: srv.URL, label: "ep2"},
+			},
+			client: &http.Client{Timeout: 2 * time.Second},
+		},
+		builder: NewPromptBuilder(nil),
+		maxTok:  500,
+	}
+
+	_, err := ga.Analyze(context.Background(), "Backend Engineer", "Acme", "Brussels", "Go and PostgreSQL")
+	if err == nil {
+		t.Fatalf("expected error on permanently malformed JSON output, got nil")
+	}
+	if !errors.Is(err, ErrMalformedAIOutput) {
+		t.Errorf("expected error to wrap ErrMalformedAIOutput, got: %v", err)
+	}
+	if errors.Is(err, ErrAIBusy) {
+		t.Errorf("malformed output must NOT wrap ErrAIBusy, got: %v", err)
+	}
+	if IsTransient(err) {
+		t.Errorf("expected IsTransient(ErrMalformedAIOutput) == false, got true")
+	}
+}
+
+func TestExtractJSONObject_StripsThinkBlocksWithBraces(t *testing.T) {
+	rawScore := `<think>Let me consider {"draft": true} and check score_breakdown {tech: 4}.</think>
+	{
+		"reasoning": "Strong Go distributed systems fit.",
+		"role_family": "primary",
+		"skill_overlap": ["Go", "Docker"],
+		"missing_skills": [],
+		"red_flags": [],
+		"score_breakdown": {"tech_fit": 4.0, "seniority_fit": 2.0, "domain_fit": 1.2, "location_fit": 0.9},
+		"match_score": 8.1,
+		"action": "apply"
+	}`
+
+	res, err := parseScoreResponse(rawScore)
+	if err != nil {
+		t.Fatalf("parseScoreResponse failed with <think> block: %v", err)
+	}
+	if res.MatchScore != 8.1 || res.Action != "apply" {
+		t.Errorf("unexpected parsed score result: %+v", res)
+	}
+
+	rawTailor := "<THINK>\nConsidering {unowned: k8s}\n</THINK>\n" + `{"fit_strategy":"Align Go.","cover_letter":"I built Go services.","tailored_summary":"Go engineer.","tailored_experience_bullets":["Built API"],"tailored_project_bullets":["Built queue"],"skills_highlight":["Go"],"ats_keywords":["Go"]}`
+	tailored, err := parseTailoredResult(rawTailor)
+	if err != nil {
+		t.Fatalf("parseTailoredResult failed with <THINK> block: %v", err)
+	}
+	if tailored.FitStrategy != "Align Go." {
+		t.Errorf("unexpected tailored fit_strategy: %q", tailored.FitStrategy)
+	}
+
+	rawInterview := "<think>Draft {q: 1}</think>\n" + `{"role_focus_summary":"Go odaklı.","technical_questions":[{"question":"Q1","why_they_ask":"W1","answer_strategy":"A1"},{"question":"Q2","why_they_ask":"W2","answer_strategy":"A2"},{"question":"Q3","why_they_ask":"W3","answer_strategy":"A3"}],"behavioral_questions":[{"question":"B1","star_story_guide":"S1"},{"question":"B2","star_story_guide":"S2"}],"questions_to_ask":["R1"]}`
+	prep, err := parseInterviewResult(rawInterview)
+	if err != nil {
+		t.Fatalf("parseInterviewResult failed with <think> block: %v", err)
+	}
+	if prep.RoleFocusSummary != "Go odaklı." {
+		t.Errorf("unexpected interview role_focus_summary: %q", prep.RoleFocusSummary)
+	}
+}
+
+func TestGenerate_SkipsFinalRoundBackoffSleep(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+	}))
+	defer srv.Close()
+
+	base := 80 * time.Millisecond
+	client := &LLMClient{
+		endpoints: []providerEndpoint{
+			{provider: ProviderGroq, apiKey: "k1", model: "m1", baseURL: srv.URL, label: "ep1"},
+		},
+		client:      &http.Client{Timeout: 2 * time.Second},
+		baseBackoff: base,
+	}
+
+	start := time.Now()
+	_, err := client.Generate(context.Background(), "prompt", 100, 0.1)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, ErrAIBusy) {
+		t.Fatalf("expected ErrAIBusy, got: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls across 2 rounds, got %d", calls)
+	}
+	// Round 0 sleeps 1*base (80ms); round 1 (final round) must NOT sleep 2*base (160ms).
+	if elapsed >= 200*time.Millisecond {
+		t.Errorf("expected final-round sleep to be skipped (elapsed=%v, base=%v)", elapsed, base)
+	}
+}
+
+func TestPromptBuilder_TwoTierBIDataAnalystCalibration(t *testing.T) {
+	pb := NewPromptBuilder(nil)
+	prompt := pb.Build("Junior Analytics Engineer", "Silverfin", "Ghent", "SQL, Python, dbt, Data Warehouse")
+
+	for _, needle := range []string{
+		"6.2-6.9",
+		"7.0-7.6",
+		`role_family: "secondary"`,
+		`rather than core software engineering`,
+		"Pure reporting / low-code BI",
+	} {
+		if !strings.Contains(prompt, needle) {
+			t.Errorf("expected two-tier BI/Data Analyst calibration rule %q in prompt", needle)
+		}
+	}
+}

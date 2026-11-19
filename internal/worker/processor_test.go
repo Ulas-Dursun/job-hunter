@@ -1,7 +1,12 @@
 package worker
 
 import (
+	"context"
+	"errors"
+	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/ulasdursun/job-hunter/internal/config"
@@ -119,4 +124,204 @@ func TestPoolInFlightLocking(t *testing.T) {
 		t.Fatalf("expected message %s to be free for processing after deletion", msgID)
 	}
 	pool.inFlight.Delete(msgID)
+}
+
+type stubWorkerRedisHook struct {
+	handler func(ctx context.Context, cmd redis.Cmder) error
+}
+
+func (h stubWorkerRedisHook) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, errors.New("unexpected network dial in unit test")
+	}
+}
+
+func (h stubWorkerRedisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		return h.handler(ctx, cmd)
+	}
+}
+
+func (h stubWorkerRedisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func newStubWorkerRedisClient(handler func(ctx context.Context, cmd redis.Cmder) error) *redis.Client {
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:0"})
+	client.AddHook(stubWorkerRedisHook{handler: handler})
+	return client
+}
+
+func TestWorkerErrorBackoffProgressionAndReset(t *testing.T) {
+	b := newErrorBackoff(1*time.Second, 30*time.Second)
+
+	want := []time.Duration{
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		16 * time.Second,
+		30 * time.Second,
+		30 * time.Second,
+	}
+	for i, w := range want {
+		if got := b.Next(); got != w {
+			t.Fatalf("step %d: Next() = %v, want %v", i, got, w)
+		}
+	}
+
+	b.Reset()
+	if got := b.Next(); got != 1*time.Second {
+		t.Fatalf("after Reset(): Next() = %v, want 1s", got)
+	}
+}
+
+func TestPoolProcessNextSetsHasPendingWhenAckSkipped(t *testing.T) {
+	var readIDs []string
+	client := newStubWorkerRedisClient(func(ctx context.Context, cmd redis.Cmder) error {
+		if strings.ToLower(cmd.Name()) == "xreadgroup" {
+			args := cmd.Args()
+			readIDs = append(readIDs, args[len(args)-1].(string))
+			cmd.(*redis.XStreamSliceCmd).SetVal([]redis.XStream{
+				{
+					Stream: "jobs:filtered",
+					Messages: []redis.XMessage{
+						{ID: "100-0", Values: map[string]any{"title": "Go Engineer"}},
+					},
+				},
+			})
+		}
+		return nil
+	})
+	defer client.Close()
+
+	cfg := &config.RedisConfig{
+		StreamFiltered: "jobs:filtered",
+		ConsumerGroup:  "orchestrator",
+		ConsumerName:   "worker",
+	}
+	pool := New(1, client, nil, nil, nil, cfg, nil, nil, false)
+	attempts := 0
+	pool.processFunc = func(ctx context.Context, msg redis.XMessage, workerID int) bool {
+		attempts++
+		// İlk denemede geçici AI/DB hatası simülasyonu: ACK atlandı (false).
+		return attempts >= 2
+	}
+
+	hasPending := false
+	backoff := newErrorBackoff(1*time.Millisecond, 10*time.Millisecond)
+
+	// 1. çağrı: hasPending=false -> ">" ile yeni mesaj okur, Process false dönünce hasPending=true olmalı.
+	pool.processNext(context.Background(), 0, &hasPending, backoff)
+	if !hasPending {
+		t.Fatal("expected hasPending=true when Process skips ACK")
+	}
+	if len(readIDs) != 1 || readIDs[0] != ">" {
+		t.Fatalf("expected first read ID '>', got %v", readIDs)
+	}
+
+	// 2. çağrı: hasPending=true -> hemen "0" (PEL) ile aynı mesajı tekrar çekip ACK eder.
+	pool.processNext(context.Background(), 0, &hasPending, backoff)
+	if len(readIDs) != 2 || readIDs[1] != "0" {
+		t.Fatalf("expected second read ID '0' (PEL retry), got %v", readIDs)
+	}
+}
+
+func TestPoolProcessNextBackoffOnRedisErrorsAndReset(t *testing.T) {
+	calls := 0
+	client := newStubWorkerRedisClient(func(ctx context.Context, cmd redis.Cmder) error {
+		calls++
+		if calls <= 2 {
+			err := errors.New("connection refused")
+			cmd.SetErr(err)
+			return err
+		}
+		cmd.SetErr(redis.Nil)
+		return redis.Nil
+	})
+	defer client.Close()
+
+	cfg := &config.RedisConfig{
+		StreamFiltered: "jobs:filtered",
+		ConsumerGroup:  "orchestrator",
+		ConsumerName:   "worker",
+	}
+	pool := New(1, client, nil, nil, nil, cfg, nil, nil, false)
+
+	hasPending := false
+	backoff := newErrorBackoff(1*time.Millisecond, 8*time.Millisecond)
+
+	pool.processNext(context.Background(), 0, &hasPending, backoff)
+	if !hasPending || backoff.current != 2*time.Millisecond {
+		t.Fatalf("after 1st error: hasPending=%v backoff=%v", hasPending, backoff.current)
+	}
+
+	pool.processNext(context.Background(), 0, &hasPending, backoff)
+	if !hasPending || backoff.current != 4*time.Millisecond {
+		t.Fatalf("after 2nd error: hasPending=%v backoff=%v", hasPending, backoff.current)
+	}
+
+	// 3. turda PEL redis.Nil -> hasPending=false, ardından ">" redis.Nil -> backoff 1ms'e resetlenir.
+	pool.processNext(context.Background(), 0, &hasPending, backoff)
+	if hasPending {
+		t.Fatal("expected hasPending=false after empty PEL")
+	}
+	if backoff.current != 1*time.Millisecond {
+		t.Fatalf("expected backoff reset to 1ms, got %v", backoff.current)
+	}
+}
+
+func TestProcessorAckAndToFailedReturnAckStatus(t *testing.T) {
+	xaddFail := true
+	xackFail := false
+	client := newStubWorkerRedisClient(func(ctx context.Context, cmd redis.Cmder) error {
+		switch strings.ToLower(cmd.Name()) {
+		case "xadd":
+			if xaddFail {
+				err := errors.New("redis down")
+				cmd.SetErr(err)
+				return err
+			}
+			cmd.(*redis.StringCmd).SetVal("9-0")
+			return nil
+		case "xack":
+			if xackFail {
+				err := errors.New("xack failed")
+				cmd.SetErr(err)
+				return err
+			}
+			cmd.(*redis.IntCmd).SetVal(1)
+			return nil
+		default:
+			return nil
+		}
+	})
+	defer client.Close()
+
+	cfg := &config.RedisConfig{
+		StreamFiltered: "jobs:filtered",
+		StreamFailed:   "jobs:failed",
+		ConsumerGroup:  "orchestrator",
+		ConsumerName:   "worker",
+	}
+	proc := NewJobProcessor(client, nil, nil, nil, cfg, nil, nil, false)
+
+	// Poison-pill mesajında XAdd başarısız -> Process false dönmeli (PEL'de kalır)
+	poison := redis.XMessage{ID: "5-0", Values: map[string]any{"title": ""}}
+	if acked := proc.Process(context.Background(), poison, 0); acked {
+		t.Fatal("expected Process to return false when ToFailed XAdd fails")
+	}
+
+	// XAdd başarılı ama XAck başarısız -> Process false dönmeli (PEL'de kalır)
+	xaddFail = false
+	xackFail = true
+	if acked := proc.Process(context.Background(), poison, 0); acked {
+		t.Fatal("expected Process to return false when XAck fails")
+	}
+
+	// Her ikisi de başarılı -> Process true dönmeli
+	xackFail = false
+	if acked := proc.Process(context.Background(), poison, 0); !acked {
+		t.Fatal("expected Process to return true when ToFailed and XAck succeed")
+	}
 }

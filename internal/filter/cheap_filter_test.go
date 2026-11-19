@@ -616,3 +616,43 @@ func TestCheapFilter_RejectsNoiseRolesWithoutFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestCheapFilter_TurkishDottedINormalizationAndExpandedTechTitles(t *testing.T) {
+	f := testFilter()
+
+	shouldPass := []string{
+		"İŞ ZEKASI UZMANI",
+		"İş Zekası Uzmanı",
+		"İş Zekâsı Uzmanı",
+		"İŞ ZEKÂSI UZMANI",
+		"BI Specialist",
+		"BI Engineer",
+		"Analytics Engineer",
+		"Solution Engineer",
+		"Support Engineer",
+		"Forward Deployed Engineer",
+		"Forward Deployed Software Specialist",
+		"DevSecOps Specialist",
+		"Junior DevSecOps",
+	}
+
+	for _, title := range shouldPass {
+		res := f.Check(title, "Acme Tech", "SQL, Python and cloud tooling")
+		if res.Rejected {
+			t.Errorf("expected pass for title=%q, got rejected: %s", title, res.Reason)
+		}
+	}
+
+	// Türkçe İ ile başlayan kara liste kelimesi de normalize edilerek eşleşmeli
+	trFilter := filter.NewCheapFilter(&config.CandidateConfig{
+		BlacklistKeywords: []string{"İnşaat"},
+	})
+	if res := trFilter.Check("İNŞAAT YAZILIM UZMANI", "Acme", "SQL"); !res.Rejected {
+		t.Errorf("expected Turkish İ blacklist keyword to match uppercase İNŞAAT")
+	}
+
+	// Türkçe İ içeren hedef lokasyon remote kontrolünden geçmeli
+	if ok, reason := f.CheckLocation("Remote - US or İSTANBUL"); !ok {
+		t.Errorf("expected İSTANBUL to be recognized as target remote region, got rejected: %s", reason)
+	}
+}

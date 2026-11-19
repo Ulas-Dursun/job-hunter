@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,18 +13,26 @@ import (
 	"github.com/ulasdursun/job-hunter/internal/notifier"
 )
 
-const schedulerTickInterval = 1 * time.Minute
+const (
+	schedulerTickInterval    = 1 * time.Minute
+	schedulerMinRetryBackoff = 1 * time.Minute
+	schedulerMaxRetryBackoff = 30 * time.Minute
+)
 
 // Scheduler coordinates market reports (Mon 09:00), daily evening digest (20:00), and queue health monitoring.
 type Scheduler struct {
-	pool           *pgxpool.Pool
-	analyzer       *Analyzer
-	notifier       *notifier.Telegram
-	digest         *EveningDigest
-	healthMonitor  *QueueHealthMonitor
-	redis          *redis.Client
-	lastDigestDate string
-	lastReportWeek string
+	pool            *pgxpool.Pool
+	analyzer        *Analyzer
+	notifier        *notifier.Telegram
+	digest          *EveningDigest
+	healthMonitor   *QueueHealthMonitor
+	redis           *redis.Client
+	lastDigestDate  string
+	lastReportWeek  string
+	digestBackoff   time.Duration
+	digestNextRetry time.Time
+	reportBackoff   time.Duration
+	reportNextRetry time.Time
 }
 
 // SetRedisMonitor enables queue lag and failed stream monitoring, and optional Redis schedule state persistence.
@@ -59,9 +68,15 @@ func NewScheduler(
 func (s *Scheduler) Run(ctx context.Context) {
 	slog.Info("market report & evening digest scheduler started")
 
+	var wg sync.WaitGroup
 	if s.healthMonitor != nil {
-		go s.healthMonitor.Run(ctx)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.healthMonitor.Run(ctx)
+		}()
 	}
+	defer wg.Wait()
 
 	ticker := time.NewTicker(schedulerTickInterval)
 	defer ticker.Stop()
@@ -77,26 +92,55 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
+func nextSchedulerBackoff(cur time.Duration) time.Duration {
+	if cur <= 0 {
+		return schedulerMinRetryBackoff
+	}
+	next := cur * 2
+	if next > schedulerMaxRetryBackoff {
+		return schedulerMaxRetryBackoff
+	}
+	return next
+}
+
 func (s *Scheduler) checkSchedule(ctx context.Context, now time.Time) {
+	nowWall := now.Round(0)
+
 	today := now.Format("2006-01-02")
-	if shouldTriggerEveningDigest(now, s.lastDigestDate) {
+	if shouldTriggerEveningDigest(now, s.lastDigestDate) && (s.digestNextRetry.IsZero() || !nowWall.Before(s.digestNextRetry)) {
 		redisKey := "scheduler:evening_digest:" + today
 		if s.isMarkedInRedis(ctx, redisKey) {
 			s.lastDigestDate = today
+			s.digestBackoff = 0
+			s.digestNextRetry = time.Time{}
 		} else if s.digest.Send(ctx) {
 			s.lastDigestDate = today
+			s.digestBackoff = 0
+			s.digestNextRetry = time.Time{}
 			s.markInRedis(ctx, redisKey, 48*time.Hour)
+		} else {
+			s.digestBackoff = nextSchedulerBackoff(s.digestBackoff)
+			s.digestNextRetry = nowWall.Add(s.digestBackoff)
+			slog.Warn("evening digest retry backed off", "next_retry_in", s.digestBackoff.String())
 		}
 	}
 
 	weekKey := isoWeekKey(now)
-	if shouldTriggerWeeklyReport(now, s.lastReportWeek) {
+	if shouldTriggerWeeklyReport(now, s.lastReportWeek) && (s.reportNextRetry.IsZero() || !nowWall.Before(s.reportNextRetry)) {
 		redisKey := "scheduler:weekly_report:" + weekKey
 		if s.isMarkedInRedis(ctx, redisKey) {
 			s.lastReportWeek = weekKey
+			s.reportBackoff = 0
+			s.reportNextRetry = time.Time{}
 		} else if s.generateAndSend(ctx) {
 			s.lastReportWeek = weekKey
+			s.reportBackoff = 0
+			s.reportNextRetry = time.Time{}
 			s.markInRedis(ctx, redisKey, 8*24*time.Hour)
+		} else {
+			s.reportBackoff = nextSchedulerBackoff(s.reportBackoff)
+			s.reportNextRetry = nowWall.Add(s.reportBackoff)
+			slog.Warn("weekly report retry backed off", "next_retry_in", s.reportBackoff.String())
 		}
 	}
 }

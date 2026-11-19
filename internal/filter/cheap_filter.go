@@ -43,6 +43,14 @@ var defaultBlacklistKeywords = []string{
 	"business development representative", "sales development representative", "business development", "bdr", "sdr", "sales",
 }
 
+// normalizeLower, Türkçe büyük "İ" (U+0130) karakterini ve NFD "i\u0307" dizisini
+// lowercasing öncesi temiz ASCII "i" olarak normalize eder (örn. "İŞ ZEKASI UZMANI").
+func normalizeLower(s string) string {
+	s = strings.ReplaceAll(s, "İ", "i")
+	s = strings.ToLower(s)
+	return strings.ReplaceAll(s, "i\u0307", "i")
+}
+
 // NewCheapFilter, config'deki blacklist_keywords listesinden ve yerleşik kurumsal/kıdem redlerinden filter oluşturur.
 func NewCheapFilter(cfg *config.CandidateConfig) *CheapFilter {
 	var userKeywords []string
@@ -52,7 +60,7 @@ func NewCheapFilter(cfg *config.CandidateConfig) *CheapFilter {
 	seen := make(map[string]struct{}, len(userKeywords)+len(defaultBlacklistKeywords))
 	blacklist := make([]string, 0, len(userKeywords)+len(defaultBlacklistKeywords))
 	for _, kw := range userKeywords {
-		k := strings.ToLower(strings.TrimSpace(kw))
+		k := normalizeLower(strings.TrimSpace(kw))
 		if k != "" {
 			if _, ok := seen[k]; !ok {
 				seen[k] = struct{}{}
@@ -61,9 +69,10 @@ func NewCheapFilter(cfg *config.CandidateConfig) *CheapFilter {
 		}
 	}
 	for _, kw := range defaultBlacklistKeywords {
-		if _, ok := seen[kw]; !ok {
-			seen[kw] = struct{}{}
-			blacklist = append(blacklist, kw)
+		k := normalizeLower(kw)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			blacklist = append(blacklist, k)
 		}
 	}
 	return &CheapFilter{blacklist: blacklist}
@@ -72,9 +81,10 @@ func NewCheapFilter(cfg *config.CandidateConfig) *CheapFilter {
 var techTitleKeywords = []string{
 	"developer", "engineer", "software", "backend", "frontend", "fullstack", "full-stack", "full stack",
 	"programmer", "geliştirici", "mühendis", "yazılım", "bilişim",
-	"devops", "cloud", "platform", "sre", "site reliability",
+	"devops", "devsecops", "cloud", "platform", "sre", "site reliability",
 	"infrastructure", "sysadmin", "systems",
-	"data", "data analyst", "analytics", "business intelligence", "bi analyst", "bi developer",
+	"data", "data analyst", "analytics", "analytics engineer", "business intelligence",
+	"bi analyst", "bi developer", "bi specialist", "bi engineer",
 	"technical analyst", "systems analyst", "security analyst", "soc analyst", "database", "dba",
 	"golang", "python", "java", "rust", "c++", "sql",
 	"cns", "avionics", "atm", "asterix", "surveillance",
@@ -82,8 +92,10 @@ var techTitleKeywords = []string{
 	"security", "cybersecurity", "siber güvenlik",
 	// ML / Data / AI ve geniş teknoloji/çözüm rolleri (yazılım mühendisi geniş yelpazede başvurabilir)
 	"scientist", "machine learning", "ml", "mlops", "ai",
-	"artificial intelligence", "veri", "veri analisti", "veri bilimci", "iş zekası", "sistem analisti", "yapay zeka",
-	"solutions engineer", "integration", "automation",
+	"artificial intelligence", "veri", "veri analisti", "veri bilimci",
+	"iş zekası", "iş zekâsı", "iş zekasi", "iş zekâsi",
+	"sistem analisti", "yapay zeka",
+	"solutions engineer", "solution engineer", "support engineer", "forward deployed", "integration", "automation",
 }
 
 // entrySignals, ilanın giriş seviyesi (new grad / junior / 0-2 yıl) olduğunu gösteren ifadelerdir.
@@ -146,7 +158,7 @@ func (f *CheapFilter) CheckLocation(location string) (bool, string) {
 	if locTrimmed == "" {
 		return true, ""
 	}
-	locLower := strings.ToLower(locTrimmed)
+	locLower := normalizeLower(locTrimmed)
 
 	isRemote := false
 	for _, kw := range remoteIndicators {
@@ -192,7 +204,7 @@ func (f *CheapFilter) Check(title, company, description string, source ...string
 	}
 
 	// ── Katman 1: Şirket geçerlilik ──────────────────────────────────────────
-	companyLower := strings.ToLower(strings.TrimSpace(company))
+	companyLower := normalizeLower(strings.TrimSpace(company))
 	if companyLower == "" || companyLower == "nan" {
 		return FilterResult{Rejected: true, Reason: "empty_company"}
 	}
@@ -211,14 +223,14 @@ func (f *CheapFilter) Check(title, company, description string, source ...string
 	// Tıbbi, idari, satış veya tesisat gibi alakasız rolleri AI'ya göndermeden kes.
 	// Ancak başlıkta VEYA açıklamada 0-2 yıl / new grad / junior sinyali varsa ve açıklamada
 	// en az 1 teknik/yazılım/veri sinyali geçiyorsa yumuşak filtre ile geçir (AI değerlendirsin).
-	titleLower := strings.ToLower(title)
+	titleLower := normalizeLower(title)
 	// Şirket tanıtım metinleri 500-1000 karakter sürebildiği için tarama derinliği
 	// 2500 byte ile genişletildi; çok baytlı (Türkçe/Almanca/Fransızca) karakteri ortadan kesme.
 	checkLen := min(len(description), 2500)
 	for checkLen > 0 && checkLen < len(description) && !utf8.RuneStart(description[checkLen]) {
 		checkLen--
 	}
-	descPreview := strings.ToLower(description[:checkLen])
+	descPreview := normalizeLower(description[:checkLen])
 	if sourceName != "eurocontrol" && !hasAnyTechKeyword(titleLower) {
 		softEntryPass := (hasEntrySignal(titleLower) || hasEntrySignal(descPreview)) && countTechTerms(descPreview) >= 1
 		if !softEntryPass {
@@ -268,7 +280,7 @@ func (f *CheapFilter) Check(title, company, description string, source ...string
 
 	// ── Katman 4: Deterministik dil / kıdem kapıları (AI kotası koruma) ─────────
 	// Tüm açıklama taranır (gereksinimler sıklıkla 2500. karakterden sonra gelir).
-	fullLower := strings.ToLower(description)
+	fullLower := normalizeLower(description)
 
 	if sourceName != "eurocontrol" {
 		if p, ok := hasLanguageBarrier(fullLower); ok {

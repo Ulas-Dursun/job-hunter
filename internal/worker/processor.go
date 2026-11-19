@@ -87,8 +87,9 @@ func (p *JobProcessor) clearAttempts(id string) {
 }
 
 // Process handles a single redis stream message:
-// Poison-pill check -> Prefilter -> Dedup check -> AI Scoring -> DB Upsert -> Telegram Notify -> ACK
-func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID int) {
+// Poison-pill check -> Prefilter -> Dedup check -> AI Scoring -> DB Upsert -> Telegram Notify -> ACK.
+// Returns true if the message was successfully ACKed, or false if it remains pending in PEL for retry.
+func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID int) bool {
 	title := field(msg.Values, "title")
 	company := field(msg.Values, "company")
 	location := field(msg.Values, "location")
@@ -102,33 +103,43 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	if title == "" || company == "" || source == "" || externalID == "" || url == "" {
 		slog.Warn("worker dropping malformed poison-pill message",
 			"id", msg.ID, "source", source, "external_id", externalID, "title", title, "company", company)
-		p.ToFailed(ctx, msg, false)
-		return
+		return p.ToFailed(ctx, msg, false)
 	}
 
 	// ── Ön filtre (kuyrukta bekleyen eski ilanlar için) ───────────────────────
 	if p.preFilter != nil {
 		if fr := p.preFilter.Check(title, company, description, source, location); fr.Rejected {
 			slog.Debug("worker prefilter rejected", "title", title, "reason", fr.Reason)
-			p.metrics.JobsCheapFiltered.Inc()
-			p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
-			return
+			if p.metrics != nil {
+				p.metrics.JobsCheapFiltered.Inc()
+			}
+			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 		}
 	}
 
 	// Aynı ilan DB'de zaten puanlandıysa LLM kotası harcama.
-	if exists, err := p.jobStore.AlreadyScored(ctx, source, externalID, company, title, location); err == nil && exists {
-		slog.Debug("worker skipped already-scored job in db", "title", title, "company", company)
-		p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
-		return
-	}
+	if p.jobStore != nil {
+		exists, err := p.jobStore.AlreadyScored(ctx, source, externalID, company, title, location)
+		if err != nil {
+			slog.Warn("db already-scored check failed",
+				"source", source, "external_id", externalID, "title", title, "error", err)
+		} else if exists {
+			slog.Debug("worker skipped already-scored job in db", "title", title, "company", company)
+			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+		}
 
-	// Aynı şirket+başlık aynı ülke/lokasyon kapsamında daha önce düşük puan aldıysa AI'ya gitme.
-	if twin, err := p.jobStore.HasLowScoreTwin(ctx, company, title, location); err == nil && twin {
-		slog.Debug("worker skipped low-score twin", "title", title, "company", company, "location", location)
-		p.metrics.JobsCheapFiltered.Inc()
-		p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
-		return
+		// Aynı şirket+başlık aynı ülke/lokasyon kapsamında daha önce düşük puan aldıysa AI'ya gitme.
+		twin, err := p.jobStore.HasLowScoreTwin(ctx, company, title, location)
+		if err != nil {
+			slog.Warn("db low-score twin check failed",
+				"company", company, "title", title, "location", location, "error", err)
+		} else if twin {
+			slog.Debug("worker skipped low-score twin", "title", title, "company", company, "location", location)
+			if p.metrics != nil {
+				p.metrics.JobsCheapFiltered.Inc()
+			}
+			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+		}
 	}
 
 	// ── Gemini analizi ────────────────────────────────────────────────────────
@@ -136,13 +147,17 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	result, err := p.analyzer.Analyze(ctx, title, company, location, description)
 	elapsed := time.Since(start).Seconds()
 
-	p.metrics.GeminiLatencySeconds.Observe(elapsed)
+	if p.metrics != nil {
+		p.metrics.GeminiLatencySeconds.Observe(elapsed)
+	}
 
 	if err != nil {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		p.metrics.GeminiRequests.With(map[string]string{"status": "error"}).Inc()
+		if p.metrics != nil {
+			p.metrics.GeminiRequests.With(map[string]string{"status": "error"}).Inc()
+		}
 
 		isTransientErr := analyzer.IsTransient(err)
 		if isTransientErr {
@@ -158,7 +173,7 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 				case <-time.After(wait):
 				case <-ctx.Done():
 				}
-				return
+				return false
 			}
 			p.clearAttempts(msg.ID)
 		}
@@ -169,17 +184,18 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 			"transient", isTransientErr,
 			"error", err,
 		)
-		p.ToFailed(ctx, msg, isTransientErr)
-		return
+		return p.ToFailed(ctx, msg, isTransientErr)
 	}
 	p.clearAttempts(msg.ID)
 
 	// Action'ı modelden değil, skordan deterministik olarak hesapla.
 	result.Action = DeriveAction(result.MatchScore)
 
-	p.metrics.GeminiRequests.With(map[string]string{"status": "success"}).Inc()
-	p.metrics.MatchScores.Observe(result.MatchScore)
-	p.metrics.JobsScored.With(map[string]string{"outcome": result.Action}).Inc()
+	if p.metrics != nil {
+		p.metrics.GeminiRequests.With(map[string]string{"status": "success"}).Inc()
+		p.metrics.MatchScores.Observe(result.MatchScore)
+		p.metrics.JobsScored.With(map[string]string{"outcome": result.Action}).Inc()
+	}
 
 	slog.Info("scored",
 		"title", title,
@@ -207,14 +223,13 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		if attempts >= maxDBRetries {
 			slog.Error("db upsert retries exhausted, moving to failed stream", "id", msg.ID, "attempts", attempts)
 			p.clearAttempts(msg.ID)
-			p.ToFailed(ctx, msg, true)
-			return
+			return p.ToFailed(ctx, msg, true)
 		}
 		select {
 		case <-time.After(time.Duration(attempts) * 2 * time.Second):
 		case <-ctx.Done():
 		}
-		return
+		return false
 	}
 	p.clearAttempts(msg.ID)
 
@@ -225,16 +240,24 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	}
 
 	alreadyNotified := false
-	if notifiedAt, err := p.jobStore.GetNotifiedAt(ctx, source, externalID); err == nil && notifiedAt != nil {
+	notifiedAt, err := p.jobStore.GetNotifiedAt(ctx, source, externalID)
+	if err != nil {
+		slog.Warn("db get notified_at failed",
+			"source", source, "external_id", externalID, "error", err)
+	} else if notifiedAt != nil {
 		alreadyNotified = true
 	}
 
 	if p.notifyEnabled && !alreadyNotified && result.MatchScore >= threshold {
 		if err := p.notifier.Notify(ctx, title, company, location, url, source, result); err != nil {
 			slog.Warn("telegram notification failed", "error", err)
-			p.metrics.TelegramFailed.Inc()
+			if p.metrics != nil {
+				p.metrics.TelegramFailed.Inc()
+			}
 		} else {
-			p.metrics.TelegramSent.Inc()
+			if p.metrics != nil {
+				p.metrics.TelegramSent.Inc()
+			}
 			// Bildirim gönderildikten sonra shutdown sırasında ctx iptal edilse bile DB kaydını tamamla.
 			markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := p.jobStore.MarkNotified(markCtx, source, externalID); err != nil {
@@ -244,17 +267,17 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		}
 	}
 
-	p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 }
 
 // ToFailed moves a failed message to jobs:failed (DLQ).
-//   - If XAdd fails, it logs an error and does NOT ACK so the message remains safely in PEL.
+//   - If XAdd fails, it logs an error and does NOT ACK so the message remains safely in PEL (returns false).
 //   - For permanent failures (transient == false, e.g. malformed payload or JSON parse error),
 //     dedup keys are preserved so the broken job is not re-scraped endlessly.
 //   - For transient failures that exhausted retries (transient == true), a Redis counter
 //     job:retry_count:<id> allows up to maxFailedCycleRetries (2) full re-queue cycles;
 //     after the 2nd failed cycle, dedup keys are kept permanently.
-func (p *JobProcessor) ToFailed(ctx context.Context, msg redis.XMessage, transient ...bool) {
+func (p *JobProcessor) ToFailed(ctx context.Context, msg redis.XMessage, transient ...bool) bool {
 	isTransient := len(transient) > 0 && transient[0]
 
 	if _, err := p.client.XAdd(ctx, &redis.XAddArgs{
@@ -265,7 +288,7 @@ func (p *JobProcessor) ToFailed(ctx context.Context, msg redis.XMessage, transie
 	}).Result(); err != nil {
 		slog.Error("failed to write message to failed stream (keeping in PEL, not ACKing)",
 			"id", msg.ID, "stream", p.cfg.StreamFailed, "error", err)
-		return
+		return false
 	}
 
 	if isTransient && p.cfg.DedupSetKey != "" {
@@ -293,7 +316,7 @@ func (p *JobProcessor) ToFailed(ctx context.Context, msg redis.XMessage, transie
 		}
 	}
 
-	p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 }
 
 func retryIdentifier(msg redis.XMessage) string {
@@ -308,12 +331,15 @@ func retryIdentifier(msg redis.XMessage) string {
 	return msg.ID
 }
 
-func (p *JobProcessor) Ack(_ context.Context, stream, id string) {
+// Ack acknowledges a processed stream message and returns true on success.
+func (p *JobProcessor) Ack(_ context.Context, stream, id string) bool {
 	ackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := p.client.XAck(ackCtx, stream, p.cfg.ConsumerGroup, id).Err(); err != nil {
 		slog.Error("xack failed", "id", id, "error", err)
+		return false
 	}
+	return true
 }
 
 func field(values map[string]any, key string) string {

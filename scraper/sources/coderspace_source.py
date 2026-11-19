@@ -12,9 +12,12 @@ from bs4 import BeautifulSoup
 
 from scraper.models.job import Job
 from scraper.sources.base import BaseSource
-from scraper.sources.filters import is_tech_title
+from scraper.sources.filters import has_tech_description, is_rejected_title, is_tech_title
 
 logger = logging.getLogger("scraper.coderspace")
+
+# Ham açıklamayı geniş tut ki Job.to_redis_fields() içindeki _smart_truncate sondaki şartları koruyabilsin.
+MAX_DESCRIPTION_CHARS = 25000
 
 _CATEGORY_SLUGS = {
     "/etkinlikler/",
@@ -95,11 +98,13 @@ class CoderspaceSource(BaseSource):
 
             main = soup.find("main") or soup.body
             desc = re.sub(r"\n{3,}", "\n\n", main.get_text("\n", strip=True)) if main else ""
-            desc = desc[:4000]
+            desc = desc[:MAX_DESCRIPTION_CHARS]
 
-            # Genç Yetenek / Hiring Challenge başlıklarında 'Genç Yetenek' sinyali doğrudan yoksa bile
-            # yazılım/veri/teknoloji odaklıysa yumuşak filtre ile geçir.
-            if not is_tech_title(f"{title} Genç Yetenek", desc):
+            # Başlıkta red kelimesi varsa eler; aksi hâlde ya başlık doğrudan teknoloji odaklı olmalı
+            # ya da (kategori zaten genç yetenek/bootcamp/challenge olduğu için) açıklamada somut teknik terim geçmeli.
+            if is_rejected_title(title):
+                return None
+            if not (is_tech_title(title, desc) or has_tech_description(desc)):
                 return None
 
             company = self._guess_company(title)
@@ -113,7 +118,8 @@ class CoderspaceSource(BaseSource):
                 location="Istanbul, Turkey",
                 description=desc,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("coderspace detail error slug=%s url=%s err=%s", slug, url, exc)
             return None
 
     @staticmethod

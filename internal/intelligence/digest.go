@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ulasdursun/job-hunter/internal/notifier"
@@ -53,9 +54,15 @@ func (d *EveningDigest) Send(ctx context.Context) bool {
 	var items []item
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.id, &it.title, &it.company, &it.loc, &it.url, &it.score, &it.reasoning); err == nil {
-			items = append(items, it)
+		if err := rows.Scan(&it.id, &it.title, &it.company, &it.loc, &it.url, &it.score, &it.reasoning); err != nil {
+			slog.Error("evening digest row scan failed", "error", err)
+			return false
 		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		slog.Error("evening digest rows iteration failed", "error", err)
+		return false
 	}
 	if len(items) == 0 {
 		slog.Info("evening digest: no new unnotified >=6.8 opportunities in last 24h")
@@ -93,8 +100,11 @@ func (d *EveningDigest) Send(ctx context.Context) bool {
 		return false
 	}
 
+	// SendRaw başarılı olduktan sonra shutdown sırasında ctx iptal edilse bile notified_at kaydını tamamla.
+	markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer markCancel()
 	for _, id := range ids {
-		tag, err := d.pool.Exec(ctx, `UPDATE jobs SET notified_at = NOW() WHERE id = $1::uuid`, id)
+		tag, err := d.pool.Exec(markCtx, `UPDATE jobs SET notified_at = NOW() WHERE id = $1::uuid`, id)
 		if err != nil {
 			slog.Error("evening digest mark notified failed", "job_id", id, "error", err)
 		} else if tag.RowsAffected() == 0 {

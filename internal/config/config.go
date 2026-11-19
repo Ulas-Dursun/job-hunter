@@ -1,9 +1,8 @@
 package config
 
 import (
-	"flag"
 	"fmt"
-	"log"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -124,7 +123,20 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file %q: %w", path, err)
 	}
 
-	var cfg Config
+	cfg := Config{
+		Redis: RedisConfig{
+			StreamFiltered: "jobs:filtered",
+			StreamFailed:   "jobs:failed",
+			ConsumerGroup:  "job-hunter",
+			ConsumerName:   "orchestrator-1",
+		},
+		Server: ServerConfig{
+			DashboardPort: 8080,
+		},
+		Worker: WorkerConfig{
+			PoolSize: 3,
+		},
+	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing config yaml: %w", err)
 	}
@@ -143,36 +155,52 @@ func (c *Config) validate() error {
 		return fmt.Errorf("candidate.name is required")
 	}
 	if strings.EqualFold(strings.TrimSpace(c.Candidate.Name), "Your Name") {
-		if flag.Lookup("test.v") == nil {
-			log.Fatalf(TemplateProfileErrorMsg)
-		}
 		return fmt.Errorf("%s", TemplateProfileErrorMsg)
 	}
 	if len(c.Candidate.TargetRoles.Primary) == 0 {
 		return fmt.Errorf("candidate.target_roles.primary must have at least one entry")
 	}
-	if c.Redis.StreamRaw == "" {
+	if strings.TrimSpace(c.Redis.StreamRaw) == "" {
 		return fmt.Errorf("redis.stream_raw is required")
+	}
+	if strings.TrimSpace(c.Redis.StreamFiltered) == "" {
+		return fmt.Errorf("redis.stream_filtered is required")
+	}
+	if strings.TrimSpace(c.Redis.StreamFailed) == "" {
+		return fmt.Errorf("redis.stream_failed is required")
+	}
+	if strings.TrimSpace(c.Redis.ConsumerGroup) == "" {
+		return fmt.Errorf("redis.consumer_group is required")
+	}
+	if strings.TrimSpace(c.Redis.ConsumerName) == "" {
+		return fmt.Errorf("redis.consumer_name is required")
 	}
 	if c.Scoring.TelegramThresholdPrimary == 0 {
 		return fmt.Errorf("scoring.telegram_threshold_primary is required")
 	}
-	if c.Server.MetricsPort == 0 {
+	if c.Server.MetricsPort <= 0 {
 		return fmt.Errorf("server.metrics_port is required")
+	}
+	if c.Server.DashboardPort <= 0 {
+		return fmt.Errorf("server.dashboard_port must be > 0")
+	}
+	if c.Worker.PoolSize <= 0 {
+		return fmt.Errorf("worker.pool_size must be > 0")
 	}
 	return nil
 }
 
 // PostgresDSN, environment variable'lardan PostgreSQL bağlantı string'i üretir.
-// Şifreler YAML'da değil, env'de tutulur.
+// Şifreler YAML'da değil, env'de tutulur; özel karakterler url.UserPassword ile güvenle kaçırılır.
 func PostgresDSN() string {
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable",
-		getEnv("POSTGRES_USER", "jobhunter"),
-		getEnv("POSTGRES_PASSWORD", "jobhunter"),
-		getEnv("POSTGRES_HOST", "localhost"),
-		getEnv("POSTGRES_PORT", "5433"),
-		getEnv("POSTGRES_DB", "jobhunter"),
-	)
+	u := &url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(getEnv("POSTGRES_USER", "jobhunter"), getEnv("POSTGRES_PASSWORD", "jobhunter")),
+		Host:     net.JoinHostPort(getEnv("POSTGRES_HOST", "localhost"), getEnv("POSTGRES_PORT", "5433")),
+		Path:     "/" + getEnv("POSTGRES_DB", "jobhunter"),
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
 }
 
 // RedisAddr, environment variable'lardan Redis adresini üretir.

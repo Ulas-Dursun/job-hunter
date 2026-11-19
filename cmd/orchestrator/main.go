@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -71,7 +72,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer pg.Close()
-	pg.StartRetentionCleaner(ctx)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pg.RunRetentionCleaner(ctx)
+	}()
 
 	// ── 6. Redis ──────────────────────────────────────────────────────────────
 	rc, err := store.NewRedisClient(ctx, config.RedisAddr(), &cfg.Redis)
@@ -86,7 +93,12 @@ func main() {
 
 	// ── 7. Prometheus Metrics ─────────────────────────────────────────────────
 	appMetrics := metrics.New()
-	metrics.StartServer(cfg.Server.MetricsPort)
+	metricsDone := metrics.StartServer(ctx, cfg.Server.MetricsPort)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-metricsDone
+	}()
 
 	// ── 7b. Dashboard API Server & ATS Tailor Service ─────────────────────────
 	tailorService := analyzer.NewTailorService(&cfg.Gemini, &cfg.Candidate)
@@ -101,7 +113,6 @@ func main() {
 	cheapFilter := filter.NewCheapFilter(&cfg.Candidate)
 
 	// ── 9. Consumer (jobs:raw → jobs:filtered) ────────────────────────────────
-	var wg sync.WaitGroup
 	jobConsumer := consumer.New(rc.Client(), cheapFilter, appMetrics, &cfg.Redis)
 	wg.Add(1)
 	go func() {
@@ -118,7 +129,9 @@ func main() {
 		geminiAnalyzer.SetFeedback(fb)
 		slog.Info("loaded candidate feedback loop from kanban history")
 	}
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(3 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -126,7 +139,11 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if fb, err := jobStore.BuildPreferenceSummary(ctx); err == nil {
+				if fb, err := jobStore.BuildPreferenceSummary(ctx); err != nil {
+					if ctx.Err() == nil {
+						slog.Warn("feedback loop summary refresh failed", "error", err)
+					}
+				} else {
 					geminiAnalyzer.SetFeedback(fb)
 				}
 			}
@@ -180,17 +197,37 @@ func main() {
 	<-ctx.Done()
 	slog.Info("shutdown signal received, stopping gracefully")
 
+	// Tüm arka plan goroutine'leri (consumer, worker pool, scheduler + health monitor,
+	// retention cleaner, feedback ticker, metrics server) ve dashboard API kapanışı
+	// pg.Close() / rc.Close() öncesinde temiz şekilde beklenir.
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
+		waitForServerStop(fmt.Sprintf("127.0.0.1:%d", cfg.Server.DashboardPort), 3*time.Second)
 		close(done)
 	}()
 
 	select {
 	case <-done:
-		slog.Info("all workers and consumer stopped cleanly")
+		slog.Info("all background services, servers, workers and consumer stopped cleanly")
 	case <-time.After(10 * time.Second):
 		slog.Warn("graceful shutdown timeout exceeded (10s), closing connections")
+	}
+}
+
+// waitForServerStop, dashboard HTTP sunucusunun dahili Shutdown çağrısıyla dinleyiciyi
+// kapatıp aktif bağlantıları boşaltması için pg.Close()/rc.Close() öncesinde kısa bir süre bekler.
+func waitForServerStop(addr string, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+		if err != nil {
+			// Listener kapandı; kısa bir sönümleme penceresi ver.
+			time.Sleep(150 * time.Millisecond)
+			return
+		}
+		_ = conn.Close()
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

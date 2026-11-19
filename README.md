@@ -91,7 +91,7 @@ flowchart TD
 * **Anti-Clustering Granular Rubric**: Separates `8.0+` (Jackpot Apply), `7.0–7.9` (Strong Apply), `6.8–7.3` (0–2 yr High Watch), and `5.8–6.5` (3+ yr Mid-Level Stretch).
 
 ### 3. Human-Guarded CV Tailor & STAR Interview Prep Kit
-* **Language-Aware Generation**: Automatically writes cover letters and CV bullets in **Turkish** for Turkish postings and **English** for international postings.
+* **English-First Recruiter Output**: Always generates candidate-facing CV summaries, bullet points, and cover letters in crisp **English** (including for Turkish postings) to match international ATS and global engineering standards.
 * **Recruiter-Ready Brevity**: Prompts concise **130–170 word (3-paragraph)** cover letters and **≤ 22-word** high-impact CV bullet points grounded strictly in the candidate's verified profile.
 * **Deterministic Sanitization & Review Guard**: Post-processes LLM output using a positive `ownedSkills` **allowlist sanitization** mechanism to strip unowned technologies from `skills_highlight` and explicitly flags missing tools in `ats_keywords` with `⚠ (gap — do not claim on CV)`. Any unowned technology detected in free-text (cover letter/summary) raises an actionable **"Manual Review Required"** alert banner.
 * **One-Click Interview Prep Kit**: Generates **3 role-specific technical questions** (with *Why They Ask* + *Answer Strategy*), **2 behavioral STAR stories** mapped to real candidate projects, and **reverse questions** for the interviewer. Automatically pre-generates in the background when a job card is moved to `Interview`.

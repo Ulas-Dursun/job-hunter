@@ -131,7 +131,7 @@ func (s *JobStore) GetNotifiedAt(ctx context.Context, source, externalID string)
 	var notifiedAt *time.Time
 	err := s.pool.QueryRow(ctx,
 		`SELECT notified_at FROM jobs WHERE source = $1 AND external_id = $2`,
-		source, externalID,
+		truncateRunes(source, 50), truncateRunes(externalID, 255),
 	).Scan(&notifiedAt)
 	if err != nil {
 		return nil, err
@@ -145,7 +145,7 @@ func (s *JobStore) GetNotifiedAt(ctx context.Context, source, externalID string)
 func (s *JobStore) MarkNotified(ctx context.Context, source, externalID string) error {
 	_, err := s.pool.Exec(ctx,
 		`UPDATE jobs SET notified_at = NOW() WHERE source = $1 AND external_id = $2`,
-		source, externalID,
+		truncateRunes(source, 50), truncateRunes(externalID, 255),
 	)
 	return err
 }
@@ -179,6 +179,7 @@ func parsePostedAt(s string) (time.Time, error) {
 
 // BuildPreferenceSummary, kullanıcının Kanban panosunda yaptığı gerçek seçimleri
 // (applied/interview/offer vs skipped) son 45 gün penceresinde özetleyerek AI prompt'una geri bildirim üretir.
+// 45 günlük pencerede hiç kullanıcı kararı yoksa son 10 gerçek karara (zaman sınırı olmadan) fallback yapar.
 func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	posRows, err := s.pool.Query(ctx, `
 		SELECT title, company, COALESCE(location, ''), COALESCE(array_to_string(skill_overlap, ', '), '')
@@ -196,9 +197,13 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	var liked []string
 	for posRows.Next() {
 		var title, company, loc, overlap string
-		if err := posRows.Scan(&title, &company, &loc, &overlap); err == nil {
-			liked = append(liked, fmt.Sprintf("  + APPLIED/INTERVIEW: %q at %s (%s) [Skills: %s]", title, company, loc, overlap))
+		if err := posRows.Scan(&title, &company, &loc, &overlap); err != nil {
+			return "", fmt.Errorf("scanning positive preference row: %w", err)
 		}
+		liked = append(liked, fmt.Sprintf("  + APPLIED/INTERVIEW: %q at %s (%s) [Skills: %s]", title, company, loc, overlap))
+	}
+	if err := posRows.Err(); err != nil {
+		return "", fmt.Errorf("iterating positive preference rows: %w", err)
 	}
 
 	// rejected ilanlar adayın sevdiği ama red aldığı rollerdir; negatif sinyal olarak beslenmez.
@@ -218,8 +223,44 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	var disliked []string
 	for negRows.Next() {
 		var title, company, loc, flags string
-		if err := negRows.Scan(&title, &company, &loc, &flags); err == nil {
-			disliked = append(disliked, fmt.Sprintf("  - MANUALLY SKIPPED: %q at %s (%s) [Flags: %s]", title, company, loc, flags))
+		if err := negRows.Scan(&title, &company, &loc, &flags); err != nil {
+			return "", fmt.Errorf("scanning negative preference row: %w", err)
+		}
+		disliked = append(disliked, fmt.Sprintf("  - MANUALLY SKIPPED: %q at %s (%s) [Flags: %s]", title, company, loc, flags))
+	}
+	if err := negRows.Err(); err != nil {
+		return "", fmt.Errorf("iterating negative preference rows: %w", err)
+	}
+
+	// 45 günlük pencerede karar yoksa son 10 gerçek applied/interview/offer/skipped kararına fallback yap.
+	if len(liked) == 0 && len(disliked) == 0 {
+		fbRows, err := s.pool.Query(ctx, `
+			SELECT status, title, company, COALESCE(location, ''),
+			       COALESCE(array_to_string(skill_overlap, ', '), ''),
+			       COALESCE(array_to_string(red_flags, '; '), '')
+			FROM jobs
+			WHERE status IN ('applied', 'interview', 'offer', 'skipped')
+			ORDER BY updated_at DESC NULLS LAST, scraped_at DESC
+			LIMIT 10
+		`)
+		if err != nil {
+			return "", err
+		}
+		defer fbRows.Close()
+
+		for fbRows.Next() {
+			var status, title, company, loc, overlap, flags string
+			if err := fbRows.Scan(&status, &title, &company, &loc, &overlap, &flags); err != nil {
+				return "", fmt.Errorf("scanning fallback preference row: %w", err)
+			}
+			if status == "skipped" {
+				disliked = append(disliked, fmt.Sprintf("  - MANUALLY SKIPPED: %q at %s (%s) [Flags: %s]", title, company, loc, flags))
+			} else {
+				liked = append(liked, fmt.Sprintf("  + APPLIED/INTERVIEW: %q at %s (%s) [Skills: %s]", title, company, loc, overlap))
+			}
+		}
+		if err := fbRows.Err(); err != nil {
+			return "", fmt.Errorf("iterating fallback preference rows: %w", err)
 		}
 	}
 
@@ -240,8 +281,8 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	return sb.String(), nil
 }
 
-// HasLowScoreTwin, aynı şirket + aynı başlıkta ve AYNI lokasyon/ülke kapsamında son 30 günde zaten düşük (<5.0)
-// puanlanmış bir ilan olup olmadığını söyler.
+// HasLowScoreTwin, normalize edilmiş aynı şirket + aynı başlıkta ve AYNI lokasyon/ülke kapsamında
+// son 30 günde zaten düşük (<5.0) puanlanmış bir ilan olup olmadığını söyler.
 // Farklı ülkelerdeki (örn. ABD/Asya) veya yerel dil bariyeri nedeniyle düşük puan alan bir ilanın,
 // Amsterdam/Brüksel/İstanbul'daki İngilizce ikizini zehirlemesini engeller.
 func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, location ...string) (bool, error) {
@@ -249,22 +290,29 @@ func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, l
 	if len(location) > 0 {
 		incomingLoc = strings.TrimSpace(location[0])
 	}
+	targetCompany := normalizeCompanyName(company)
+	if targetCompany == "" {
+		return false, nil
+	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(location, ''), COALESCE(array_to_string(red_flags, ' '), '')
+		SELECT company, COALESCE(location, ''), COALESCE(array_to_string(red_flags, ' '), '')
 		FROM jobs
-		WHERE lower(company) = lower($1) AND lower(title) = lower($2)
+		WHERE lower(title) = lower($1)
 		  AND match_score IS NOT NULL AND match_score < 5.0
 		  AND scraped_at > NOW() - INTERVAL '30 days'
-	`, company, title)
+	`, strings.TrimSpace(title))
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var existingLoc, flags string
-		if err := rows.Scan(&existingLoc, &flags); err != nil {
+		var existingCompany, existingLoc, flags string
+		if err := rows.Scan(&existingCompany, &existingLoc, &flags); err != nil {
+			return false, fmt.Errorf("scanning low-score twin row: %w", err)
+		}
+		if normalizeCompanyName(existingCompany) != targetCompany {
 			continue
 		}
 		if IsPoisonedByLanguageOrRegion(flags) {
@@ -277,25 +325,118 @@ func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, l
 	return false, rows.Err()
 }
 
-// AlreadyScored, aynı (source, external_id) veya son 30 günde aynı (company, title, location)
-// kaydının veritabanında zaten puanlanmış olarak bulunup bulunmadığını kontrol eder.
-// Redis TTL süresi dolduğunda veya farklı günlerde tekrar scrape edildiğinde mükerrer LLM harcamasını engeller.
+// AlreadyScored, aynı (source, external_id) veya son 30 günde normalize edilmiş aynı
+// (şirket, başlık, ülke/lokasyon) kaydının veritabanında zaten puanlanmış olarak bulunup bulunmadığını kontrol eder.
+// Redis TTL süresi dolduğunda veya farklı kaynaklardan şirket son eki varyasyonuyla ("IONOS" vs "IONOS Group")
+// aynı ilan geldiğinde mükerrer LLM harcamasını engeller.
 func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, company, title, location string) (bool, error) {
-	var n int
+	var exactExists bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM jobs
-		WHERE match_score IS NOT NULL
-		  AND (
-		      (source = $1 AND external_id = $2)
-		      OR (
-		          lower(company) = lower($3)
-		          AND lower(title) = lower($4)
-		          AND lower(COALESCE(location, '')) = lower($5)
-		          AND scraped_at > NOW() - INTERVAL '30 days'
-		      )
-		  )
-	`, truncateRunes(source, 50), truncateRunes(externalID, 255), company, title, location).Scan(&n)
-	return n > 0, err
+		SELECT EXISTS(
+			SELECT 1 FROM jobs
+			WHERE source = $1 AND external_id = $2 AND match_score IS NOT NULL
+		)
+	`, truncateRunes(source, 50), truncateRunes(externalID, 255)).Scan(&exactExists)
+	if err != nil {
+		return false, err
+	}
+	if exactExists {
+		return true, nil
+	}
+
+	targetCompany := normalizeCompanyName(company)
+	if targetCompany == "" || strings.TrimSpace(title) == "" {
+		return false, nil
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT company, COALESCE(location, '')
+		FROM jobs
+		WHERE lower(title) = lower($1)
+		  AND match_score IS NOT NULL
+		  AND scraped_at > NOW() - INTERVAL '30 days'
+	`, strings.TrimSpace(title))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var existingCompany, existingLoc string
+		if err := rows.Scan(&existingCompany, &existingLoc); err != nil {
+			return false, fmt.Errorf("scanning already-scored candidate row: %w", err)
+		}
+		if isCrossSourceDuplicate(existingCompany, existingLoc, company, location) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// companySuffixes, cross-source şirket adı eşleştirmesinde son ek olarak soyulacak yasal/kurumsal eklerdir.
+var companySuffixes = map[string]struct{}{
+	"group":        {},
+	"bv":           {},
+	"gmbh":         {},
+	"inc":          {},
+	"ltd":          {},
+	"llc":          {},
+	"technology":   {},
+	"technologies": {},
+	"sa":           {},
+	"nv":           {},
+	"ag":           {},
+}
+
+// normalizeCompanyName, cross-source çift skorlamayı ("IONOS" vs "IONOS Group",
+// "Tesco" vs "Tesco Technology", "Mollie" vs "Mollie B.V.") engellemek için
+// şirket adındaki yaygın kurumsal son ekleri ve fazla boşluk/noktalamaları temizler.
+func normalizeCompanyName(name string) string {
+	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(name)))
+	if len(tokens) == 0 {
+		return ""
+	}
+
+	for len(tokens) > 1 {
+		last := strings.TrimRight(tokens[len(tokens)-1], ",;-–—/|")
+		if last == "" {
+			tokens = tokens[:len(tokens)-1]
+			continue
+		}
+		key := strings.ReplaceAll(last, ".", "")
+		if _, isSuffix := companySuffixes[key]; isSuffix {
+			tokens = tokens[:len(tokens)-1]
+			// Bir önceki token sonunda kalan virgül/tire gibi ayırıcıları da temizle (örn. "Stripe, Inc.")
+			for len(tokens) > 1 {
+				trimmed := strings.TrimRight(tokens[len(tokens)-1], ",;-–—/|")
+				if trimmed == "" {
+					tokens = tokens[:len(tokens)-1]
+					continue
+				}
+				tokens[len(tokens)-1] = trimmed
+				break
+			}
+			continue
+		}
+		tokens[len(tokens)-1] = last
+		break
+	}
+
+	// Tek token kaldıysa yalnızca sonundaki virgül/tire gibi ayırıcıyı temizle (domain noktalarını koru).
+	if len(tokens) == 1 {
+		tokens[0] = strings.TrimRight(tokens[0], ",;-–—/|")
+	}
+
+	return strings.Join(tokens, " ")
+}
+
+func isCrossSourceDuplicate(existingCompany, existingLoc, incomingCompany, incomingLoc string) bool {
+	normA := normalizeCompanyName(existingCompany)
+	normB := normalizeCompanyName(incomingCompany)
+	if normA == "" || normA != normB {
+		return false
+	}
+	return SameLocationScope(existingLoc, incomingLoc)
 }
 
 func truncateRunes(s string, maxRunes int) string {

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -14,18 +16,27 @@ import (
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
 )
 
+const defaultTelegramAPIBase = "https://api.telegram.org"
+
+var (
+	telegramHTMLEscaper     = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	telegramHTMLAttrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+)
+
 // Telegram, Bot API üzerinden mesaj gönderir.
 type Telegram struct {
-	token  string
-	chatID string
-	client *http.Client
+	token      string
+	chatID     string
+	client     *http.Client
+	apiBaseURL string
 }
 
 func NewTelegram() *Telegram {
 	return &Telegram{
-		token:  os.Getenv("TELEGRAM_BOT_TOKEN"),
-		chatID: os.Getenv("TELEGRAM_CHAT_ID"),
-		client: &http.Client{Timeout: 10 * time.Second},
+		token:      os.Getenv("TELEGRAM_BOT_TOKEN"),
+		chatID:     os.Getenv("TELEGRAM_CHAT_ID"),
+		client:     &http.Client{Timeout: 10 * time.Second},
+		apiBaseURL: defaultTelegramAPIBase,
 	}
 }
 
@@ -103,30 +114,24 @@ func (t *Telegram) formatMessage(
 	}
 
 	// Telegram HTML parser güvenliği için özel karakterleri escape et
-	replacer := strings.NewReplacer(
-		"&", "&amp;",
-		"<", "&lt;",
-		">", "&gt;",
-	)
-
-	cleanCompany := replacer.Replace(company)
-	cleanTitle := replacer.Replace(title)
-	cleanLocation := replacer.Replace(location)
+	cleanCompany := telegramHTMLEscaper.Replace(company)
+	cleanTitle := telegramHTMLEscaper.Replace(title)
+	cleanLocation := telegramHTMLEscaper.Replace(location)
 	if cleanLocation == "" {
 		cleanLocation = "Belirtilmemiş / Remote"
 	}
-	cleanSource := replacer.Replace(formatSourceLabel(source))
-	cleanReasoning := replacer.Replace(score.Reasoning)
-	cleanOverlap := replacer.Replace(overlap)
-	cleanMissing := replacer.Replace(missing)
+	cleanSource := telegramHTMLEscaper.Replace(formatSourceLabel(source))
+	cleanReasoning := telegramHTMLEscaper.Replace(score.Reasoning)
+	cleanOverlap := telegramHTMLEscaper.Replace(overlap)
+	cleanMissing := telegramHTMLEscaper.Replace(missing)
 
 	flagsLine := ""
 	if len(score.RedFlags) > 0 {
-		cleanFlags := replacer.Replace(strings.Join(score.RedFlags, ", "))
+		cleanFlags := telegramHTMLEscaper.Replace(strings.Join(score.RedFlags, ", "))
 		flagsLine = fmt.Sprintf("\n⚠️ <b>Dikkat / Red Flags:</b> %s", cleanFlags)
 	}
 
-	cleanURL := strings.ReplaceAll(url, "&", "&amp;")
+	cleanURL := telegramHTMLAttrEscaper.Replace(url)
 
 	return fmt.Sprintf(
 		"%s\n"+
@@ -156,9 +161,37 @@ func (t *Telegram) formatMessage(
 	)
 }
 
+// sanitizeError, Telegram Bot API URL'sindeki token değerinin hata mesajlarına ve loglara
+// sızmasını engellemek için *url.Error ve ham hata metni içindeki token'ı "***" ile maskeler.
+func (t *Telegram) sanitizeError(err error) error {
+	if err == nil || t.token == "" {
+		return err
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		inner := urlErr.Err
+		if inner != nil && strings.Contains(inner.Error(), t.token) {
+			inner = errors.New(strings.ReplaceAll(inner.Error(), t.token, "***"))
+		}
+		sanitized := &url.Error{
+			Op:  urlErr.Op,
+			URL: strings.ReplaceAll(urlErr.URL, t.token, "***"),
+			Err: inner,
+		}
+		if !strings.Contains(sanitized.Error(), t.token) {
+			return sanitized
+		}
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), t.token, "***"))
+}
+
 // 2. send fonksiyonundaki parse_mode değerini "HTML" yap
 func (t *Telegram) send(ctx context.Context, text string) error {
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.token)
+	baseURL := t.apiBaseURL
+	if baseURL == "" {
+		baseURL = defaultTelegramAPIBase
+	}
+	apiURL := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(baseURL, "/"), t.token)
 
 	payload := map[string]any{
 		"chat_id":                  t.chatID,
@@ -167,17 +200,20 @@ func (t *Telegram) send(ctx context.Context, text string) error {
 		"disable_web_page_preview": false,
 	}
 
-	body, _ := json.Marshal(payload)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshaling telegram payload: %w", err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("creating telegram request: %w", err)
+		return fmt.Errorf("creating telegram request: %w", t.sanitizeError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("telegram send: %w", err)
+		return fmt.Errorf("telegram send: %w", t.sanitizeError(err))
 	}
 	defer resp.Body.Close()
 
@@ -231,9 +267,9 @@ func (t *Telegram) SendDailyDigest(
 	if len(topJobs) > 0 {
 		sb.WriteString("🔥 <b>Öne Çıkan Fırsatlar:</b>\n")
 		for i, job := range topJobs {
-			cleanComp := strings.ReplaceAll(strings.ReplaceAll(job.Company, "&", "&amp;"), "<", "&lt;")
-			cleanTitle := strings.ReplaceAll(strings.ReplaceAll(job.Title, "&", "&amp;"), "<", "&lt;")
-			cleanURL := strings.ReplaceAll(job.URL, "&", "&amp;")
+			cleanComp := telegramHTMLEscaper.Replace(job.Company)
+			cleanTitle := telegramHTMLEscaper.Replace(job.Title)
+			cleanURL := telegramHTMLAttrEscaper.Replace(job.URL)
 
 			sb.WriteString(fmt.Sprintf(
 				"%d. <b>%s</b> — %s (🎯 <b>%.1f/10</b>)\n   🔗 <a href=\"%s\">İlana Git</a>\n",

@@ -83,6 +83,41 @@ resolve_dashboard_port() {
     echo "$port"
 }
 
+resolve_env_value() {
+    local key="$1"
+    local default_val="$2"
+    local val=""
+    if [ -f ".env" ]; then
+        val=$(awk -F= -v k="$key" '
+            $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+                sub(/^[^=]*=/, "")
+                gsub(/\r/, "")
+                sub(/[[:space:]]*#.*/, "")
+                gsub(/^[[:space:]]*["'\'']?|["'\'']?[[:space:]]*$/, "")
+                print
+                exit
+            }
+        ' ".env" 2>/dev/null || true)
+    fi
+    if [ -z "$val" ]; then
+        val="$default_val"
+    fi
+    echo "$val"
+}
+
+rotate_orchestrator_log() {
+    local log_file="./bin/orchestrator.log"
+    local max_bytes=$((10 * 1024 * 1024))
+    if [ -f "$log_file" ]; then
+        local size
+        size=$(wc -c < "$log_file" | tr -d '[:space:]')
+        if [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt "$max_bytes" ]; then
+            mv -f "$log_file" "${log_file}.1"
+            echo "→ orchestrator.log > 10 MB (${size} bayt), orchestrator.log.1 olarak döndürüldü."
+        fi
+    fi
+}
+
 # 3. Go Orchestrator kontrolü ve arka planda başlatma
 DASHBOARD_PORT="$(resolve_dashboard_port)"
 DASHBOARD_URL="http://127.0.0.1:${DASHBOARD_PORT}/api/stats"
@@ -124,6 +159,7 @@ else
         fi
     fi
     mkdir -p bin
+    rotate_orchestrator_log
     go build -o ./bin/orchestrator ./cmd/orchestrator
     nohup ./bin/orchestrator > ./bin/orchestrator.log 2>&1 &
 
@@ -145,10 +181,12 @@ else
 fi
 
 # Eğer veritabanı yeni kurulduysa (0 ilan varsa), önceki başvurduğun (applied) 4 ilanı AI hafızası için yükle
-JOB_COUNT=$(docker exec jobhunter_postgres psql -U jobhunter -d jobhunter -Atc "SELECT COUNT(*) FROM jobs;" 2>/dev/null || echo "0")
+PG_USER="$(resolve_env_value "POSTGRES_USER" "jobhunter")"
+PG_DB="$(resolve_env_value "POSTGRES_DB" "jobhunter")"
+JOB_COUNT=$(docker exec jobhunter_postgres psql -U "$PG_USER" -d "$PG_DB" -Atc "SELECT COUNT(*) FROM jobs;" 2>/dev/null || echo "0")
 if [ "$JOB_COUNT" = "0" ] && [ -f "./backups/applied_history_seed.sql" ]; then
     echo "→ Önceki başvurduğun (applied) ilan hafızası yükleniyor (temiz başlangıç + AI hafızası)..."
-    docker exec -i jobhunter_postgres psql -U jobhunter -d jobhunter < ./backups/applied_history_seed.sql >/dev/null 2>&1 || true
+    docker exec -i jobhunter_postgres psql -U "$PG_USER" -d "$PG_DB" < ./backups/applied_history_seed.sql >/dev/null 2>&1 || true
 fi
 
 # Tarayıcıda arayüzü aç

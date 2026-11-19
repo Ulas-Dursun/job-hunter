@@ -192,8 +192,9 @@ CRITICAL RULES (MUST OBEY):
    - 7.0 - 7.9 (STRONG FIT / APPLY — Included in Daily Evening Digest, action: "apply"):
      * Entry-level or junior role (0-2 years) in target cities (%s) with solid fundamentals, even if visa sponsorship is not explicitly mentioned or candidate has 1-2 secondary tool gaps (e.g., Kubernetes, Terraform, Kafka) that can be learned on the job.
      * Or ~2 year role where candidate's strong project portfolio + international/engineering experience in the Candidate Profile makes it a strong application.
+     * Engineering-oriented 0-2 year Data Analyst, Analytics Engineer, or BI Engineer/Developer roles requiring SQL + (Python, ETL/pipelines, data modeling, data warehouse, or cloud) -> score 7.0-7.6 (action: "apply", role_family: "secondary"); do NOT penalize these roles as "rather than core software engineering".
    - 6.8 - 6.9 (HIGH WATCH / VIABLE STRETCH — Eligible for Evening Digest, action: "watch"):
-     * RESERVED ONLY FOR: (a) 0-2 year / Junior / Graduate roles requiring an adjacent stack transition (e.g., Full-stack TypeScript/React + Python/Java, or Solutions/BI/Technical Analyst with SQL/Python), OR (b) ~2 year (light mid-level) roles in target cities where primary stack (Java Spring Boot, Go, Python, AWS) aligns strongly.
+     * RESERVED ONLY FOR: (a) 0-2 year / Junior / Graduate roles requiring an adjacent stack transition (e.g., Full-stack TypeScript/React + Python/Java, or Solutions/Technical Analyst), OR (b) pure reporting / low-code BI / Data Analyst roles focused primarily on Excel, Power BI, or Tableau dashboards without Python/ETL/pipeline engineering (keep pure reporting BI in 6.2-6.9 "watch"), OR (c) ~2 year (light mid-level) roles in target cities where primary stack (Java Spring Boot, Go, Python, AWS) aligns strongly.
      * Any role requiring 3+ years of experience MUST NOT be placed in 6.8-6.9 unless it explicitly welcomes New Grads/Juniors.
    - 5.8 - 6.5 (MODERATE WATCH — Mid-Level Stretch, Excluded from Evening Digest, action: "watch"):
      * Roles requiring 3-4 years of experience where tech stack overlaps, OR roles in non-target European cities (e.g. Tallinn, Budapest, Warsaw) without remote flexibility, OR roles missing multiple tools.
@@ -221,11 +222,14 @@ CRITICAL RULES (MUST OBEY):
    If a role is titled "Software Engineer", "Associate Software Engineer", or "Full Stack Developer", and the core workload is backend, APIs, data, or cloud (with secondary React/TypeScript tasks):
    - Do NOT disqualify when the Candidate Profile includes frontend/dashboard project experience alongside backend/cloud skills.
 
-2d. ML / DATA SCIENCE / ANALYTICS NEW-GRAD CHANCE:
+2d. ML / DATA SCIENCE / ANALYTICS / BI TWO-TIER CALIBRATION (0-2 YEARS):
    The candidate is strong in Python, SQL, Real-time Data Processing, Data Pipelines, cloud/AI credentials listed in the Candidate Profile, and university Machine Learning coursework.
-   If a role is explicitly New Grad / Graduate / Junior / Entry-level / 0-2 years in ML, Data Science, AI, Business Intelligence, or Data Analytics:
+   If a role is explicitly New Grad / Graduate / Junior / Entry-level / 0-2 years in ML, Data Science, AI, Business Intelligence, Analytics Engineering, or Data Analytics:
    - Do NOT skip merely because production ML experience or a master's degree is not proven.
-   - Score 6.8-7.8 when Python/SQL/Data fundamentals fit (or 8.0+ if AI Engineer / Cloud AI integration directly leverages the candidate's cloud AI credentials + Python backend). Add any real gap (e.g. "No production PyTorch/Spark experience") to missing_skills.
+   - TWO-TIER BI / DATA ANALYST CALIBRATION (always keep role_family: "secondary" for Data/BI/Analytics roles so telegram_threshold_secondary stays intact):
+     * Pure reporting / low-code BI (Excel, Power BI/Tableau dashboards, ad-hoc business reporting with no Python or data pipeline engineering): keep in the 6.2-6.9 "watch" band.
+     * Engineering-oriented 0-2 year Data/Analytics/BI (SQL + Python / ETL / Data Modeling / Warehouse / Cloud): open to the 7.0-7.6 "apply" band; do NOT apply a "rather than core software engineering" penalty, and keep role_family: "secondary".
+   - Score 8.0+ ("primary") only if AI Engineer / Cloud AI integration directly leverages the candidate's cloud AI credentials + Python backend. Add any real gap (e.g. "No production PyTorch/Spark experience") to missing_skills.
    - Still skip PhD-required / Senior Research Scientist roles.
 
 3. HARD FILTERS:

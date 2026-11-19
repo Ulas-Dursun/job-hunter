@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +10,17 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
+)
+
+const (
+	// llmGenerateTimeout, tek bir kullanıcı tetiklemeli LLM isteği için üst zaman sınırıdır
+	// (http.Server.WriteTimeout r.Context()'i iptal etmediği için inflight kilidini korur).
+	llmGenerateTimeout = 120 * time.Second
+	// cacheSaveTimeout, modal kapansa bile ödenmiş LLM çıktısını DB'ye yazmak için bağımsız kayıt süresidir.
+	cacheSaveTimeout = 5 * time.Second
 )
 
 // Handlers holds the repository dependency and exposes HTTP handler methods.
@@ -184,8 +194,11 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
+	llmCtx, llmCancel := context.WithTimeout(r.Context(), llmGenerateTimeout)
+	defer llmCancel()
+
 	assets, err := h.tailor.GenerateTailoredAssets(
-		r.Context(),
+		llmCtx,
 		job.Title,
 		job.Company,
 		job.Location,
@@ -197,8 +210,10 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Save to DB cache
-	if err := h.repo.SaveTailoredAssets(r.Context(), id, assets.CoverLetter, assets); err != nil {
+	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
+	defer saveCancel()
+	if err := h.repo.SaveTailoredAssets(saveCtx, id, assets.CoverLetter, assets); err != nil {
 		slog.Warn("failed to cache tailored assets in db", "id", id, "error", err)
 	}
 
@@ -258,8 +273,11 @@ func (h *Handlers) InterviewPrepJob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
+	llmCtx, llmCancel := context.WithTimeout(r.Context(), llmGenerateTimeout)
+	defer llmCancel()
+
 	prep, err := h.tailor.GenerateInterviewPrep(
-		r.Context(),
+		llmCtx,
 		job.Title,
 		job.Company,
 		job.Location,
@@ -271,8 +289,10 @@ func (h *Handlers) InterviewPrepJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Save to DB cache
-	if err := h.repo.SaveInterviewPrep(r.Context(), id, prep); err != nil {
+	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
+	defer saveCancel()
+	if err := h.repo.SaveInterviewPrep(saveCtx, id, prep); err != nil {
 		slog.Warn("failed to cache interview prep in db", "id", id, "error", err)
 	}
 
@@ -328,8 +348,11 @@ func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
+	llmCtx, llmCancel := context.WithTimeout(r.Context(), llmGenerateTimeout)
+	defer llmCancel()
+
 	outreach, err := h.tailor.GenerateColdOutreach(
-		r.Context(),
+		llmCtx,
 		job.Title,
 		job.Company,
 		job.Location,
@@ -341,8 +364,10 @@ func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Save to DB cache
-	if err := h.repo.SaveColdOutreach(r.Context(), id, outreach); err != nil {
+	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
+	defer saveCancel()
+	if err := h.repo.SaveColdOutreach(saveCtx, id, outreach); err != nil {
 		slog.Warn("failed to cache cold outreach in db", "id", id, "error", err)
 	}
 

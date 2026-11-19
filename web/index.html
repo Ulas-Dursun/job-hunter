@@ -10,8 +10,6 @@
     <meta http-equiv="Expires" content="0">
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Chart.js for stats -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" integrity="sha384-e6nUZLBkQ86NJ6TVVKAeSaK8jWa3NhkYWZFomE39AvDbQWeie9PlQqM3pmYW5d1g" crossorigin="anonymous"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -464,7 +462,7 @@
                             <span>🎤 Mülakat Hazırlık (3 Teknik + 2 STAR)</span>
                         </button>
                         <button id="tab-btn-outreach" onclick="openOutreachTab()" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-emerald-300 transition whitespace-nowrap flex items-center gap-1">
-                            <span>✉️ Cold Outreach</span>
+                            <span>✉️ Outreach</span>
                         </button>
                     </div>
 
@@ -472,9 +470,18 @@
                     <div id="tailor-loading" class="hidden py-8 flex flex-col items-center justify-center space-y-3 text-center">
                         <div class="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
                         <div class="space-y-1">
-                            <p id="tailor-loading-title" class="font-bold text-xs text-dark-textHeading">Gemini ATS Optimizasyonu Yapıyor...</p>
+                            <p id="tailor-loading-title" class="font-bold text-xs text-dark-textHeading">AI ATS Optimizasyonu Yapıyor...</p>
                             <p id="tailor-loading-desc" class="text-[11px] text-dark-textMuted max-w-md">İlanın 4000 karakterlik açıklaması ve Master CV profiliniz taranıyor; nokta atışı Cover Letter ve CV başarı maddeleri hazırlanıyor.</p>
                         </div>
+                    </div>
+
+                    <!-- AI Strategy (CoT) Card -->
+                    <div id="tailor-fit-strategy-card" class="hidden p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-1">
+                        <div class="font-semibold text-indigo-300 text-[11px] flex items-center gap-1.5">
+                            <span>🧠</span>
+                            <span>AI Strateji (CoT)</span>
+                        </div>
+                        <div id="tailor-fit-strategy-text" class="text-xs text-slate-200 leading-relaxed whitespace-pre-line"></div>
                     </div>
 
                     <!-- Content: Tab 1 (Cover Letter) -->
@@ -503,7 +510,7 @@
 
                         <div>
                             <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1">
-                                <span>🚀</span> Proje Başarı Maddeleri (Distributed Systems / API / IoT)
+                                <span>🚀</span> Proje Başarı Maddeleri (İlana Göre Vurgulandı)
                             </div>
                             <ul id="tailor-cv-projects" class="list-disc list-inside space-y-1.5 p-3 rounded-lg bg-black/30 border border-dark-border text-xs text-slate-200 select-all leading-normal"></ul>
                         </div>
@@ -669,7 +676,7 @@
                     </button>
                     <button id="modal-outreach-btn" onclick="openOutreachTab()" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5">
                         <span>✉️</span>
-                        <span id="modal-outreach-btn-text">Cold Outreach</span>
+                        <span id="modal-outreach-btn-text">Outreach</span>
                     </button>
                     <button id="modal-tailor-btn" onclick="generateTailoredAssets()" class="px-4 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-black transition shadow-lg shadow-cyan-500/20 flex items-center gap-1.5">
                         <span>✨</span>

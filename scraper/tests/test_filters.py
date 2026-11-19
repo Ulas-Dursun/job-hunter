@@ -186,6 +186,12 @@ class TestFilters(unittest.TestCase):
         for sk in ["AWS", "EC2", "S3", "GitHub Actions", "React", "ESP32"]:
             self.assertIn(sk, all_tpl_skills)
 
+        tpl_blacklist = tpl["candidate"]["blacklist_keywords"]
+        self.assertIn("Customer Support", tpl_blacklist)
+        self.assertIn("Müşteri Destek", tpl_blacklist)
+        self.assertNotIn("Support", tpl_blacklist)
+        self.assertNotIn("Destek", tpl_blacklist)
+
         local_path = root / "config.local.yaml"
         if local_path.exists():
             with open(local_path, encoding="utf-8") as f:
@@ -194,22 +200,77 @@ class TestFilters(unittest.TestCase):
             self.assertEqual(set(tpl["candidate"].keys()), set(loc["candidate"].keys()))
             self.assertEqual(set(tpl["sources"].keys()), set(loc["sources"].keys()))
             self.assertIn("Copenhagen, Denmark", loc["sources"]["jobspy"]["locations"])
+            self.assertEqual(loc["sources"]["jobspy"]["secondary_keywords_limit"], 5)
+            self.assertEqual(
+                loc["sources"]["jobspy"]["keywords"][:5],
+                [
+                    "software engineer",
+                    "backend engineer",
+                    "data analyst",
+                    "data engineer",
+                    "cloud engineer",
+                ],
+            )
             for kw in [
-                "software engineer",
-                "backend engineer",
                 "junior software engineer",
                 "graduate software engineer",
+                "business intelligence",
+                "analytics engineer",
                 "go developer",
-                "java spring boot developer",
                 "python developer",
-                "data engineer",
+                "solutions engineer",
+                "iş zekası analisti",
             ]:
                 self.assertIn(kw, loc["sources"]["jobspy"]["keywords"])
             for role in ["AI Engineer", "Distributed Systems Engineer", "Solutions Engineer", "Rust Developer"]:
                 self.assertIn(role, loc["candidate"]["target_roles"]["primary"])
+            for role in ["Business Intelligence Developer", "Data Analyst", "Analytics Engineer"]:
+                self.assertIn(role, loc["candidate"]["target_roles"]["secondary"])
             all_loc_skills = sum(loc["candidate"]["skills"].values(), [])
             for sk in ["AWS", "EC2", "S3", "GitHub Actions", "React", "ESP32"]:
                 self.assertIn(sk, all_loc_skills)
+
+    def test_turkish_dotted_i_and_new_tech_title_keywords(self):
+        for title in [
+            "İŞ ZEKASI UZMANI",
+            "İş Zekası Analisti",
+            "İş Zekâsı Uzmanı",
+            "İŞ ZEKÂSI ANALİSTİ",
+            "YAZILIM UZMANI",
+            "BI Specialist",
+            "BI Engineer",
+            "Analytics Engineer",
+            "Solution Engineer I",
+            "Support Engineer",
+            "Forward Deployed Engineer",
+            "DevSecOps Specialist",
+        ]:
+            self.assertTrue(is_tech_title(title, ""), f"expected tech title to pass: {title}")
+
+        self.assertFalse(is_tech_title("Customer Support Specialist", "ticketing"))
+        self.assertEqual(resolve_indeed_country("İstanbul, Türkiye"), "Turkey")
+        self.assertEqual(resolve_indeed_country("i\u0307stanbul, turkey"), "Turkey")
+        self.assertEqual(resolve_indeed_country("Luxembourg"), "Luxembourg")
+
+    def test_ats_delaware_false_positive_and_eu_tr_parity(self):
+        # Delaware (DE, US) Almanya sanılmamalı
+        self.assertFalse(is_allowed_location("Wilmington, DE"))
+        self.assertFalse(is_allowed_location("Wilmington, DE, US"))
+        self.assertFalse(is_allowed_location("Wilmington, DE (Remote)"))
+        self.assertFalse(is_allowed_location("Dover, DE"))
+
+        # Almanya şehirleri, açık country_code="de" ve Remote, DE kabul edilmeli
+        self.assertTrue(is_allowed_location("Berlin, DE"))
+        self.assertTrue(is_allowed_location("Unknown City", country_code="de"))
+        self.assertTrue(is_allowed_location("Remote, DE"))
+
+        # EU/TR önceliği filters.py ile uyumlu olmalı
+        self.assertTrue(is_allowed_location("Remote - US / EU"))
+        self.assertTrue(is_target_location("Remote - US / EU"))
+        self.assertTrue(is_allowed_location("Maastricht"))
+        self.assertTrue(is_allowed_location("Bruxelles"))
+        self.assertTrue(is_allowed_location("İstanbul"))
+        self.assertTrue(is_allowed_location("İSTANBUL"))
 
 
 if __name__ == "__main__":
