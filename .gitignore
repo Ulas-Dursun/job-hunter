@@ -8,8 +8,21 @@ config.local.yaml
 *.p12
 *.pfx
 
-# Local AI Agent Rules & Skills
+# Backups, SQL Dumps & Transition Prompts
+backups/
+*.sql
+!internal/store/migrations/*.sql
+*.sql.gz
+*.dump
+MACBOOK_PROMPT.md
+*_PROMPT.md
+*_REHBERI.txt
+JOB_HUNTER_MACBOOK_REHBERI.txt
+
+# Local AI Agent Rules, Notes & Skills
+.local-notes/
 AGENTS.md
+CLAUDE.md
 .agents/
 
 # Go
@@ -43,10 +56,3 @@ tmp/
 # OS
 .DS_Store
 Thumbs.db
-
-# Backups & Local Guides
-backups/
-*.sql.gz
-*.dump
-JOB_HUNTER_MACBOOK_REHBERI.txt
-MACBOOK_PROMPT.md
