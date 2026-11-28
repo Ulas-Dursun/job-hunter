@@ -14,7 +14,7 @@
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ 🔥 [92/100 MATCH · 9.2/10]  Senior Backend Engineer (Go)                     │
+│ 🔥 [9.2/10 MATCH]  Senior Backend Engineer (Go)                              │
 │ 🏢 Grafana Labs  •  📍 Remote (EU)  •  🔌 Source: Greenhouse ATS             │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ Why it matched : Strong overlap on high-concurrency Go microservices, Redis  │
@@ -23,7 +23,7 @@
 │ Missing skills : ⚡ Kubernetes (flagged as gap — never hallucinated on CV)    │
 │ Breakdown      : Tech 4.7/5.0 · Seniority 2.2/2.5 · Domain 1.3/1.5 · Loc 1.0 │
 │ Direct link    : https://boards.greenhouse.io/grafanalabs/jobs/...           │
-│ Actions        : [📨 Mark Applied]  [✨ Tailor CV]  [🎯 STAR Prep]  [⏭ Skip] │
+│ Actions        : [📨 Applied]  [✨ Tailor CV]  [🎯 STAR Prep]  [✉️ Outreach]  │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -94,11 +94,11 @@ Or run the Go orchestrator and Python scraper in separate terminals:
 # Terminal 1 — Go orchestrator, AI worker pool & Web UI (http://localhost:8080)
 go run ./cmd/orchestrator
 
-# Terminal 2 — Single scrape pass across enabled sources
+# Terminal 2 — Single scrape pass (optional filter: --sources ats,arbeitnow)
 python -m scraper.main --once
 ```
 
-Open **http://localhost:8080** to browse ranked matches, drag cards across your Kanban board, generate sanitized CV bullets, or spin up STAR interview prep.
+Open **http://localhost:8080** to browse ranked matches, drag cards across your Kanban board, generate sanitized CV bullets, spin up STAR interview prep, or draft cold outreach kits.
 
 ---
 

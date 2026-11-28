@@ -28,7 +28,7 @@ flowchart TD
         W["Concurrent Worker Pool (XAUTOCLAIM + Twin-Skip Cache)"]
         G["Tier-2 Multi-Key AI Router (Gemini + Groq Sticky Failover)"]
         FB["Kanban Feedback Loop (Preference Calibration)"]
-        T["Sanitized CV Tailor & STAR Interview Prep Engine"]
+        T["Sanitized CV Tailor, STAR Prep & Cold Outreach Engine"]
     end
 
     subgraph S4["4. Storage, Delivery & Observability"]
@@ -82,19 +82,21 @@ flowchart TD
   * Separates tiers cleanly (`8.0+` high-priority match, `7.0–7.9` strong fit, `6.8–7.3` watch list, `< 6.5` stretch/low fit) to prevent score clustering.
 * **Self-Calibrating Kanban Feedback Loop**: Queries historical `applied / interview / offer` vs. `skipped / rejected` triage actions from PostgreSQL and injects a compact preference summary into subsequent scoring prompts.
 
-### 5. Human-Guarded CV Tailor & STAR Interview Prep (`internal/analyzer/`)
+### 5. Human-Guarded CV Tailor, STAR Prep & Cold Outreach (`internal/analyzer/`)
 * **Deterministic Hallucination Sanitizer (`tailor.go`)**:
-  * Generates concise 3-paragraph cover letters (130–170 words) and high-impact CV bullets (≤ 22 words) grounded strictly in verified candidate experience and projects from `config.local.yaml` / `config.yaml`, matching the posting's language.
-  * Post-processes model output against `unowned_tech`: strips unverified tools from `skills_highlight`, marks skill gaps in `ats_keywords` with `⚠ (gap — do not claim on CV)`, and triggers a **"Manual Review Required"** UI warning if any unowned technology appears in free text.
+  * Runs a pre-generation `fit_strategy` Chain-of-Thought check before drafting concise 3-paragraph cover letters (130–170 words) and high-impact CV bullets (≤ 22 words) strictly in first-person English, grounded in verified candidate experience and projects from `config.local.yaml` / `config.yaml`.
+  * Enforces both a positive `ownedSkills` allowlist (`buildOwnedSkillsAllowlist`) and `unowned_tech` denylist: strips unverified tools from `skills_highlight`, marks skill gaps in `ats_keywords` with `⚠ (gap — do not claim on CV)`, and triggers a **"Manual Review Required"** UI warning if any unowned technology appears in free text.
 * **Interview Prep Engine (`interview.go`)**: Produces 3 role-specific technical questions (with *Why They Ask* + *Answer Strategy*), 2 behavioral STAR stories mapped to real candidate projects, and reverse questions for the interviewer. Pre-generates automatically in the background when a card moves to `Interview` on the Kanban board.
+* **AI Cold Outreach Kit (`outreach.go`)**: Generates target-persona hooks, a deterministically clamped `≤ 300`-char LinkedIn connection note, cold email / DM copy, and follow-up templates with the same `unowned_tech` review guard.
 
 ### 6. Storage, Hardened Local API & Observability
-* **PostgreSQL 16 (`internal/store/`)**: Stores normalized jobs, JSONB `score_breakdown`, Kanban status, and tailored assets, paired with an automated 14-day retention cleaner for stale untriaged low-score rows.
+* **PostgreSQL 16 (`internal/store/`)**: Stores normalized jobs, JSONB `score_breakdown`, Kanban status, tailored assets, and cold outreach kits, paired with an automated 14-day retention cleaner for stale untriaged low-score rows.
 * **Web Dashboard & Hardened Local API (`internal/api/`, `web/`)**:
   * Single-page Tailwind CSS dashboard and drag-and-drop Kanban CRM served on `127.0.0.1:8080`.
   * Protected against DNS rebinding, cross-origin mutations, oversized request bodies, and duplicate concurrent LLM calls via per-job `singleflight`-style locking.
-* **Two-Tier Telegram Delivery & Health Monitor (`internal/notifier/`, `internal/intelligence/`)**:
-  * Instant push alerts for top matches (`≥ threshold`), plus a calm **20:00 Evening Digest** summarizing the top 5 unnotified `6.8–7.9` matches of the day.
+* **Sleep-Resilient Schedulers, Telegram Delivery & Health Monitor (`internal/notifier/`, `internal/intelligence/`)**:
+  * Driven by a 1-minute wall-clock ticker with Redis idempotency keys (`scheduler.go`) so scheduled jobs survive laptop sleep/wake cycles cleanly.
+  * Instant push alerts for top matches (`≥ threshold`), a calm **20:00 Evening Digest** summarizing the top 5 unnotified `6.8–7.9` matches of the day, and a **Monday 09:00 Weekly Market Report**.
   * Autonomous queue health monitor alerts when `jobs:filtered` lag exceeds `200` or when new entries land in `jobs:failed`.
 * **Metrics (`internal/metrics/`)**: Exposes throughput, filter drop ratios, LLM latency, failover rotations, and queue depth on `:9091` for **Prometheus** (`:9090`) and **Grafana** (`:3000`).
 
@@ -105,12 +107,12 @@ flowchart TD
 ```text
 ├── cmd/orchestrator/           # Go entrypoint (stream consumers, worker pool, HTTP server, schedulers)
 ├── internal/
-│   ├── analyzer/               # Multi-key sticky AI client, scoring rubric, CV Tailor & STAR Interview Prep
+│   ├── analyzer/               # Multi-key sticky AI client, scoring rubric, CV Tailor, STAR Prep & Cold Outreach
 │   ├── api/                    # REST API handlers, repository layer, and localhost security middleware
 │   ├── config/                 # YAML + .env loader with template profile safety check
 │   ├── consumer/               # Redis Streams consumer group reader (jobs:raw -> jobs:filtered)
 │   ├── filter/                 # Tier-1 CheapFilter + seniority, stack, and language signal detectors
-│   ├── intelligence/           # Market analytics, 20:00 Evening Digest & Queue/DLQ Health Monitor
+│   ├── intelligence/           # Sleep-resilient scheduler, Mon 09:00 report, 20:00 Digest & DLQ Health Monitor
 │   ├── metrics/                # Prometheus counters, histograms, and gauges (:9091)
 │   ├── notifier/               # Optional Telegram HTML notification client
 │   ├── store/                  # PostgreSQL 16 persistence, SQL migrations & 14d retention cleaner
@@ -118,7 +120,7 @@ flowchart TD
 ├── scraper/
 │   ├── models/                 # Normalized Job schema with URL & content hashing
 │   ├── publisher/              # Atomic Redis Streams producer with TTL deduplication
-│   ├── sources/                # Pluggable adapters (JobSpy, Greenhouse, SmartRecruiters, Arbeitnow, regional boards)
+│   ├── sources/                # Pluggable adapters (JobSpy, Greenhouse, Lever, Ashby, SmartRecruiters, Arbeitnow, regional boards)
 │   └── tests/                  # Python scraper & filter unit tests
 ├── web/                        # Tailwind CSS single-page dashboard & drag-and-drop Kanban CRM
 ├── config.yaml                 # Candidate CV template, source toggles & scoring thresholds
