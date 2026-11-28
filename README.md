@@ -2,10 +2,13 @@
 
 > Your CV in, ranked job matches out. Self-hosted AI job scout that filters 70%+ of noise before it reaches you.
 
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Ulas-Dursun/badge.svg)](https://hub.xerj.org/contributors/Ulas-Dursun)
 [![CI](https://github.com/Ulas-Dursun/job-hunter/actions/workflows/ci.yml/badge.svg)](https://github.com/Ulas-Dursun/job-hunter/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go)](https://go.dev)
 [![Python Version](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat&logo=python)](https://www.python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+> **Open-Source Ecosystem Recognition — [XERJ Corpus Hub](https://hub.xerj.org/contributors/Ulas-Dursun):** Indexed as a verified open-source contribution for dual-stage deterministic filtering, multi-key sticky AI failover, and hallucination-guarded ATS tailoring.
 
 <!-- Drop 15s Kanban / Telegram alert GIF at docs/assets/demo.gif -->
 
@@ -46,7 +49,13 @@ cp .env.example .env
 cp config.yaml config.local.yaml
 ```
 
-* **Add your API key in `.env`:** Set `GEMINI_API_KEY` or `GROQ_API_KEY` (comma-separated keys are supported for automatic rate-limit failover). `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are completely optional.
+* **Add your API key in `.env`:** Comma-separated keys enable automatic sticky failover on rate limits (`429`/`503`). `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional:
+  ```env
+  AI_PROVIDER=gemini
+  GEMINI_API_KEY=your_primary_key,your_backup_key
+  GROQ_API_KEY=your_groq_key_1,your_groq_key_2
+  # Optional: TELEGRAM_BOT_TOKEN=... and TELEGRAM_CHAT_ID=...
+  ```
 * **Edit `config.local.yaml`:** Replace the template `"Your Name"` profile with your real skills, experience, target roles, and preferred locations. Both Go and Python automatically load `config.local.yaml` while keeping it git-ignored.
 
 ### 2. Start infrastructure
@@ -70,9 +79,11 @@ pip install -r scraper/requirements.txt
 Launch everything (infrastructure check + Go orchestrator + one-shot scrape pass) with the platform helper script:
 
 ```bash
-# macOS / Linux
+# macOS / Linux (add --restart to rebuild & restart the orchestrator)
 bash run_mac.sh
+```
 
+```powershell
 # Windows PowerShell
 .\run_batch.ps1
 ```
@@ -123,4 +134,11 @@ Distributed under the MIT License. See **[LICENSE](LICENSE)** for details.
 
 ---
 
-If `job-hunter` saves you hours of job-board triage, consider starring the repo or supporting ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/Ulas-Dursun) or [Buy Me a Coffee](https://buymeacoffee.com/ulasdursun).
+## Support & Sponsorship
+
+If `job-hunter` saves you hours of manual job-board triage or serves as a reference architecture for your own Go + Python event-driven systems:
+
+* **Star this repository** on GitHub to help more engineers discover it
+* **[Buy Me a Coffee](https://buymeacoffee.com/ulasdursun)** or **[Sponsor on GitHub](https://github.com/sponsors/Ulas-Dursun)** to support ongoing maintenance
+
+Developed by **[Ulaş Dursun](https://github.com/Ulas-Dursun)**
