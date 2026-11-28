@@ -3,6 +3,7 @@
 > Your CV in, ranked job matches out. Self-hosted AI job scout that filters 70%+ of noise before it reaches you.
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Ulas-Dursun/badge.svg)](https://hub.xerj.org/contributors/Ulas-Dursun)
+[![Release](https://img.shields.io/github/v/tag/Ulas-Dursun/job-hunter?label=release&color=00b4d8)](https://github.com/Ulas-Dursun/job-hunter/tags)
 [![CI](https://github.com/Ulas-Dursun/job-hunter/actions/workflows/ci.yml/badge.svg)](https://github.com/Ulas-Dursun/job-hunter/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go)](https://go.dev)
 [![Python Version](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat&logo=python)](https://www.python.org)
@@ -10,22 +11,7 @@
 
 > **Open-Source Ecosystem Recognition — [XERJ Corpus Hub](https://hub.xerj.org/contributors/Ulas-Dursun):** Indexed as a verified open-source contribution for dual-stage deterministic filtering, multi-key sticky AI failover, and hallucination-guarded ATS tailoring.
 
-<!-- Drop 15s Kanban / Telegram alert GIF at docs/assets/demo.gif -->
-
-```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ 🔥 [9.2/10 MATCH]  Senior Backend Engineer (Go)                              │
-│ 🏢 Grafana Labs  •  📍 Remote (EU)  •  🔌 Source: Greenhouse ATS             │
-├──────────────────────────────────────────────────────────────────────────────┤
-│ Why it matched : Strong overlap on high-concurrency Go microservices, Redis  │
-│                  Streams, PostgreSQL, and Prometheus observability.          │
-│ Matched skills : ✓ Go  • ✓ Redis  • ✓ PostgreSQL  • ✓ Docker  • ✓ Prometheus │
-│ Missing skills : ⚡ Kubernetes (flagged as gap — never hallucinated on CV)    │
-│ Breakdown      : Tech 4.7/5.0 · Seniority 2.2/2.5 · Domain 1.3/1.5 · Loc 1.0 │
-│ Direct link    : https://boards.greenhouse.io/grafanalabs/jobs/...           │
-│ Actions        : [📨 Applied]  [✨ Tailor CV]  [🎯 STAR Prep]  [✉️ Outreach]  │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
+![job-hunter pipeline and match card demo](./docs/assets/demo.svg)
 
 ## Why job-hunter?
 
@@ -117,8 +103,11 @@ Full system diagram, failure recovery, and directory reference: **[docs/ARCHITEC
 
 All ingestion adapters live under `scraper/sources/` and can be toggled or tuned independently in `config.local.yaml`:
 
-* **Direct Company ATS Feeds:** Public JSON board endpoints for **Greenhouse**, **Lever**, **Ashby**, and **SmartRecruiters**—add or remove any company slug under `sources.ats`.
-* **Global & Regional Boards:** Multi-country search via **JobSpy** (LinkedIn / Indeed), **Arbeitnow**, and optional regional tech portals (`kariyer_net`, `techcareer`, `coderspace`, `eurocontrol`).
+| Source Adapter | Coverage | Dedup & Polling |
+| :--- | :--- | :--- |
+| **Direct Company ATS** (`ats_source.py`) | Public JSON board feeds for **Greenhouse**, **Lever**, **Ashby**, and **SmartRecruiters** (add or remove company slugs under `sources.ats`) | Atomic Redis URL (`30d` TTL) + normalized `company + title + city` hash (`14d` TTL); single-shot or scheduled pass |
+| **Global Job Boards** (`jobspy_source.py`) | Multi-country keyword & city search across **LinkedIn** and **Indeed** (`max_age_days: 3`, primary + secondary role queries) | Conservative `poll_interval_minutes: 240` default + cross-board Redis deduplication before publishing to `jobs:raw` |
+| **EU & Regional Tech Portals** (`arbeitnow`, `kariyer_net`, `techcareer`, `coderspace`, `eurocontrol`) | European remote/relocation feeds (**Arbeitnow**), Turkish engineering hubs, and optional **EUROCONTROL** portal | Independent `enabled: true/false` toggles per source with isolated adapter error boundaries |
 
 > **Responsible Scraping Note:** Keep polling intervals conservative (default `poll_interval_minutes: 240`), narrow your `keywords` and `locations` to roles you genuinely target, rely on built-in Redis deduplication to avoid repeat fetches, and always respect each platform's terms of service and `robots.txt`.
 

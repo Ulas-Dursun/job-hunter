@@ -1,0 +1,227 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 500" width="940" height="500" role="img" aria-label="job-hunter dual-stage AI job filtering pipeline, Kanban match card, Telegram alert, and hallucination sanitizer showcase">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#090d13"/>
+    </linearGradient>
+    <linearGradient id="cardBorderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3fb950" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#30363d" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#58a6ff" stop-opacity="0.45"/>
+    </linearGradient>
+    <style type="text/css"><![CDATA[
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+
+      @keyframes flowDash {
+        from { stroke-dashoffset: 24; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes stage1Glow {
+        0%, 18%   { stroke: #58a6ff; stroke-width: 1.8; opacity: 1; }
+        22%, 92%  { stroke: #30363d; stroke-width: 1.2; opacity: 0.92; }
+        96%, 100% { stroke: #58a6ff; stroke-width: 1.8; opacity: 1; }
+      }
+      @keyframes stage2Glow {
+        0%, 10%   { stroke: #30363d; stroke-width: 1.2; opacity: 0.72; }
+        14%, 30%  { stroke: #3fb950; stroke-width: 1.8; opacity: 1; }
+        34%, 92%  { stroke: #238636; stroke-width: 1.2; opacity: 0.94; }
+        96%, 100% { stroke: #30363d; stroke-width: 1.2; opacity: 0.72; }
+      }
+      @keyframes stage3Glow {
+        0%, 22%   { stroke: #30363d; stroke-width: 1.2; opacity: 0.72; }
+        26%, 42%  { stroke: #a371f7; stroke-width: 1.8; opacity: 1; }
+        46%, 92%  { stroke: #6e40c9; stroke-width: 1.2; opacity: 0.94; }
+        96%, 100% { stroke: #30363d; stroke-width: 1.2; opacity: 0.72; }
+      }
+      @keyframes matchCardReveal {
+        0%, 24%   { opacity: 0.25; transform: translateY(6px); }
+        32%, 93%  { opacity: 1; transform: translateY(0px); }
+        98%, 100% { opacity: 0.25; transform: translateY(6px); }
+      }
+      @keyframes telegramToast {
+        0%, 40%   { opacity: 0; transform: translateX(14px); }
+        47%, 93%  { opacity: 1; transform: translateX(0px); }
+        98%, 100% { opacity: 0; transform: translateX(14px); }
+      }
+      @keyframes tailorPulse {
+        0%, 50%   { stroke: #30363d; fill: #21262d; }
+        55%, 68%  { stroke: #00b4d8; fill: #112a38; }
+        73%, 100% { stroke: #30363d; fill: #21262d; }
+      }
+      @keyframes sanitizerReveal {
+        0%, 56%   { opacity: 0; transform: translateY(10px); }
+        63%, 93%  { opacity: 1; transform: translateY(0px); }
+        98%, 100% { opacity: 0; transform: translateY(10px); }
+      }
+      @keyframes liveDot {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.35; }
+      }
+
+      .flow-line { stroke-dasharray: 5 3; animation: flowDash 1.4s linear infinite; }
+      .stage-1 { animation: stage1Glow 14s ease-in-out infinite; }
+      .stage-2 { animation: stage2Glow 14s ease-in-out infinite; }
+      .stage-3 { animation: stage3Glow 14s ease-in-out infinite; }
+      .match-card { animation: matchCardReveal 14s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .tg-panel { animation: telegramToast 14s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .tailor-btn { animation: tailorPulse 14s ease-in-out infinite; }
+      .guard-panel { animation: sanitizerReveal 14s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .pulse-dot { animation: liveDot 2s ease-in-out infinite; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .flow-line, .stage-1, .stage-2, .stage-3, .match-card, .tg-panel, .tailor-btn, .guard-panel, .pulse-dot {
+          animation: none !important;
+          opacity: 1 !important;
+          transform: none !important;
+        }
+      }
+    ]]></style>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="0.5" y="0.5" width="939" height="499" rx="12" fill="url(#bgGrad)" stroke="#30363d" stroke-width="1"/>
+
+  <!-- Window Title Bar -->
+  <path d="M 1 12 Q 1 1 12 1 L 928 1 Q 939 1 939 12 L 939 38 L 1 38 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="939" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="19" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="19" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="19" r="5.5" fill="#27c93f"/>
+  <text x="82" y="23" class="mono" font-size="11.5" fill="#c9d1d9" font-weight="600">job-hunter</text>
+  <text x="156" y="23" class="sans" font-size="11.5" fill="#8b949e">— Self-Hosted AI Job Scout &amp; Kanban CRM</text>
+  <circle cx="716" cy="19" r="4" fill="#3fb950" class="pulse-dot"/>
+  <text x="727" y="23" class="mono" font-size="10.5" fill="#8b949e">Redis Streams · PG16 · :8080</text>
+
+  <!-- ==================== TOP PIPELINE STRIP ==================== -->
+  <!-- Stage 1 -->
+  <g>
+    <rect x="24" y="50" width="256" height="62" rx="8" fill="#161b22" stroke="#58a6ff" stroke-width="1.4" class="stage-1"/>
+    <text x="38" y="68" class="mono" font-size="9.5" fill="#58a6ff" font-weight="700">01 · PYTHON INGEST &amp; REDIS DEDUP</text>
+    <text x="38" y="87" class="sans" font-size="12.5" fill="#f0f6fc" font-weight="700">Multi-Board Scrape (142 raw)</text>
+    <text x="38" y="103" class="mono" font-size="10" fill="#8b949e">URL 30d + Hash 14d &#8594; jobs:raw</text>
+  </g>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="283" y1="81" x2="311" y2="81" stroke="#58a6ff" stroke-width="1.8" class="flow-line"/>
+  <polygon points="315,81 308,77 308,85" fill="#58a6ff"/>
+
+  <!-- Stage 2 -->
+  <g>
+    <rect x="318" y="50" width="304" height="62" rx="8" fill="#161b22" stroke="#3fb950" stroke-width="1.4" class="stage-2"/>
+    <text x="332" y="68" class="mono" font-size="9.5" fill="#3fb950" font-weight="700">02 · MICROSECOND DETERMINISTIC GATE</text>
+    <text x="332" y="87" class="sans" font-size="12.2" fill="#f0f6fc" font-weight="700">&#9889; Go CheapFilter (-74% noise, 0 tokens)</text>
+    <text x="332" y="103" class="mono" font-size="10" fill="#8b949e">Seniority, stack &amp; lang gate &#8594; 37 viable</text>
+  </g>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="625" y1="81" x2="653" y2="81" stroke="#3fb950" stroke-width="1.8" class="flow-line"/>
+  <polygon points="657,81 650,77 650,85" fill="#3fb950"/>
+
+  <!-- Stage 3 -->
+  <g>
+    <rect x="660" y="50" width="256" height="62" rx="8" fill="#161b22" stroke="#a371f7" stroke-width="1.4" class="stage-3"/>
+    <text x="674" y="68" class="mono" font-size="9.5" fill="#d2a8ff" font-weight="700">03 · STICKY MULTI-KEY AI POOL</text>
+    <text x="674" y="87" class="sans" font-size="12.2" fill="#f0f6fc" font-weight="700">Tier-2 Gemini/Groq CoT Scoring</text>
+    <text x="674" y="103" class="mono" font-size="10" fill="#8b949e">XAUTOCLAIM + Kanban calibration</text>
+  </g>
+
+  <!-- ==================== MAIN KANBAN MATCH CARD ==================== -->
+  <g class="match-card">
+    <rect x="24" y="128" width="578" height="350" rx="10" fill="#161b22" stroke="url(#cardBorderGrad)" stroke-width="1.5"/>
+
+    <!-- Top Badge Row -->
+    <rect x="44" y="145" width="138" height="26" rx="13" fill="#122d1f" stroke="#3fb950" stroke-width="1.2"/>
+    <text x="56" y="162" class="mono" font-size="11.5" fill="#3fb950" font-weight="700">&#128293; 9.2/10 MATCH</text>
+
+    <rect x="454" y="146" width="128" height="24" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="466" y="162" class="mono" font-size="10" fill="#58a6ff" font-weight="600">KANBAN &#183; PRIORITY</text>
+
+    <!-- Role & Company -->
+    <text x="44" y="196" class="sans" font-size="17" fill="#f0f6fc" font-weight="700">Senior Backend Engineer (Go)</text>
+    <text x="44" y="216" class="sans" font-size="12" fill="#8b949e">
+      <tspan fill="#c9d1d9" font-weight="600">Grafana Labs</tspan>  &#183;  Remote EU  &#183;  <tspan fill="#58a6ff">Greenhouse ATS</tspan>
+    </text>
+
+    <line x1="44" y1="229" x2="582" y2="229" stroke="#21262d" stroke-width="1"/>
+
+    <!-- Why it matched -->
+    <text x="44" y="248" class="mono" font-size="10.5" fill="#58a6ff" font-weight="700">Why it matched</text>
+    <text x="44" y="266" class="sans" font-size="11.8" fill="#c9d1d9">Strong overlap on high-concurrency Go microservices, Redis Streams,</text>
+    <text x="44" y="283" class="sans" font-size="11.8" fill="#c9d1d9">PostgreSQL persistence, and Prometheus observability.</text>
+
+    <!-- Matched Skills Pill -->
+    <rect x="44" y="296" width="538" height="28" rx="6" fill="#0f2419" stroke="#238636" stroke-width="1"/>
+    <text x="56" y="314" class="mono" font-size="11.3" fill="#3fb950" font-weight="600">&#10003; Go &#183; Redis &#183; PostgreSQL &#183; Docker &#183; Prometheus</text>
+
+    <!-- Gap Warning Pill -->
+    <rect x="44" y="332" width="538" height="28" rx="6" fill="#271d0d" stroke="#9e6a03" stroke-width="1"/>
+    <text x="56" y="350" class="mono" font-size="11.3" fill="#e3b341" font-weight="600">&#9889; Gap: Kubernetes (flagged &#8212; never hallucinated on CV)</text>
+
+    <!-- Chain-of-Thought Sub-scores -->
+    <text x="44" y="381" class="mono" font-size="11" fill="#8b949e">CoT Rubric:</text>
+    <text x="122" y="381" class="mono" font-size="11.2" fill="#e6edf3" font-weight="600">Tech 4.7/5 &#183; Seniority 2.2/2.5 &#183; Domain 1.3/1.5 &#183; Loc 1.0/1</text>
+
+    <!-- Sub-score Progress Bars -->
+    <rect x="44"  y="391" width="124" height="5" rx="2.5" fill="#21262d"/>
+    <rect x="44"  y="391" width="117" height="5" rx="2.5" fill="#3fb950"/>
+    <rect x="182" y="391" width="124" height="5" rx="2.5" fill="#21262d"/>
+    <rect x="182" y="391" width="109" height="5" rx="2.5" fill="#58a6ff"/>
+    <rect x="320" y="391" width="124" height="5" rx="2.5" fill="#21262d"/>
+    <rect x="320" y="391" width="107" height="5" rx="2.5" fill="#a371f7"/>
+    <rect x="458" y="391" width="124" height="5" rx="2.5" fill="#21262d"/>
+    <rect x="458" y="391" width="124" height="5" rx="2.5" fill="#00b4d8"/>
+
+    <line x1="44" y1="412" x2="582" y2="412" stroke="#21262d" stroke-width="1"/>
+
+    <!-- Interactive Action Pills -->
+    <g>
+      <rect x="44" y="427" width="124" height="33" rx="7" fill="#122d1f" stroke="#2ea043" stroke-width="1.1"/>
+      <text x="106" y="448" text-anchor="middle" class="mono" font-size="11" fill="#3fb950" font-weight="700">[&#128232; Applied]</text>
+    </g>
+    <g>
+      <rect x="178" y="427" width="132" height="33" rx="7" fill="#21262d" stroke="#30363d" stroke-width="1.2" class="tailor-btn"/>
+      <text x="244" y="448" text-anchor="middle" class="mono" font-size="11" fill="#58a6ff" font-weight="700">[&#10024; Tailor CV]</text>
+    </g>
+    <g>
+      <rect x="320" y="427" width="132" height="33" rx="7" fill="#21262d" stroke="#30363d" stroke-width="1.1"/>
+      <text x="386" y="448" text-anchor="middle" class="mono" font-size="11" fill="#d2a8ff" font-weight="700">[&#127919; STAR Prep]</text>
+    </g>
+    <g>
+      <rect x="462" y="427" width="120" height="33" rx="7" fill="#21262d" stroke="#30363d" stroke-width="1.1"/>
+      <text x="522" y="448" text-anchor="middle" class="mono" font-size="11" fill="#e6edf3" font-weight="700">[&#9993;&#65039; Outreach]</text>
+    </g>
+  </g>
+
+  <!-- ==================== RIGHT-SIDE PANELS ==================== -->
+  <!-- Top Toast: Instant Telegram Match Alert -->
+  <g class="tg-panel">
+    <rect x="618" y="128" width="298" height="166" rx="10" fill="#161b22" stroke="#1f6feb" stroke-width="1.3"/>
+    <circle cx="636" cy="150" r="4" fill="#58a6ff" class="pulse-dot"/>
+    <text x="646" y="154" class="sans" font-size="12" fill="#58a6ff" font-weight="700">Instant Telegram Match Alert</text>
+
+    <rect x="634" y="166" width="266" height="92" rx="7" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="646" y="186" class="sans" font-size="11.2" fill="#f0f6fc" font-weight="700">&#128293; 9.2/10 &#183; Senior Backend Eng (Go)</text>
+    <text x="646" y="204" class="sans" font-size="10.8" fill="#8b949e">Grafana Labs &#183; Remote EU &#183; Greenhouse</text>
+    <text x="646" y="222" class="mono" font-size="10.2" fill="#3fb950">&#10003; Go, Redis, PostgreSQL, Prometheus</text>
+    <text x="646" y="240" class="mono" font-size="10.2" fill="#58a6ff">&#8599; Direct ATS apply + 20:00 calm digest</text>
+
+    <text x="634" y="278" class="mono" font-size="9.8" fill="#8b949e">Push &#8805; 8.0 threshold &#183; Sleep-resilient</text>
+  </g>
+
+  <!-- Bottom Panel: Hallucination Sanitizer -->
+  <g class="guard-panel">
+    <rect x="618" y="308" width="298" height="170" rx="10" fill="#161b22" stroke="#238636" stroke-width="1.3"/>
+    <text x="634" y="331" class="sans" font-size="11.8" fill="#3fb950" font-weight="700">&#128737;&#65039; Hallucination Sanitizer:</text>
+    <text x="634" y="348" class="mono" font-size="11.2" fill="#f0f6fc" font-weight="700">100% allowlist verified</text>
+
+    <line x1="634" y1="359" x2="900" y2="359" stroke="#21262d" stroke-width="1"/>
+
+    <text x="634" y="379" class="mono" font-size="10.3" fill="#c9d1d9">&#10003; Owned skills YAML allowlist active</text>
+    <text x="634" y="399" class="mono" font-size="10.3" fill="#c9d1d9">&#10003; CV bullets &#8804; 22w grounded in facts</text>
+    <text x="634" y="419" class="mono" font-size="10.3" fill="#e3b341">&#9888; Kubernetes tagged gap (0% claimed)</text>
+
+    <rect x="634" y="435" width="266" height="27" rx="6" fill="#0f2419" stroke="#238636" stroke-width="1"/>
+    <text x="767" y="452" text-anchor="middle" class="mono" font-size="9.8" fill="#3fb950" font-weight="700">&#10003; VERIFIED SAFE &#183; ZERO HALLUCINATION</text>
+  </g>
+</svg>
