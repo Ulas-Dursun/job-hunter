@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
+	"github.com/ulasdursun/job-hunter/internal/intelligence"
 )
 
 const (
@@ -21,33 +25,114 @@ const (
 	llmGenerateTimeout = 120 * time.Second
 	// cacheSaveTimeout, modal kapansa bile ödenmiş LLM çıktısını DB'ye yazmak için bağımsız kayıt süresidir.
 	cacheSaveTimeout = 5 * time.Second
+
+	healthPingTimeout     = 2 * time.Second
+	maxTrackingNotesRunes = 4000
+	maxAgeHoursLimit      = 24 * 365
 )
+
+type marketSkillsAnalyzer interface {
+	Analyze(ctx context.Context, periodDays int) (*intelligence.MarketReport, error)
+}
 
 // Handlers holds the repository dependency and exposes HTTP handler methods.
 type Handlers struct {
-	repo   *Repository
-	tailor *analyzer.TailorService
+	repo             *Repository
+	tailor           *analyzer.TailorService
+	market           marketSkillsAnalyzer
+	pingFn           func(context.Context) error
+	listJobsFn       func(context.Context, JobFilter) ([]JobDTO, int, error)
+	updateTrackingFn func(context.Context, string, TrackingUpdate) (*JobDTO, error)
 
 	mu       sync.Mutex
 	inflight map[string]bool // devam eden LLM üretimleri (çift tıklama / kota koruması)
 }
 
-func NewHandlers(repo *Repository, tailor *analyzer.TailorService) *Handlers {
-	return &Handlers{repo: repo, tailor: tailor, inflight: make(map[string]bool)}
+func NewHandlers(repo *Repository, tailor *analyzer.TailorService, marketAnalyzer *intelligence.Analyzer) *Handlers {
+	h := &Handlers{
+		repo:     repo,
+		tailor:   tailor,
+		inflight: make(map[string]bool),
+	}
+	if repo != nil {
+		h.pingFn = repo.Ping
+		h.listJobsFn = repo.ListJobs
+		h.updateTrackingFn = repo.UpdateTracking
+	}
+	if marketAnalyzer != nil {
+		h.market = marketAnalyzer
+	}
+	return h
 }
 
-// ListJobs handles GET /api/jobs?status=&action=&role_family=&min_score=&search=&sort=&limit=&offset=
+// Health handles GET /api/health
+func (h *Handlers) Health(w http.ResponseWriter, r *http.Request) {
+	ts := time.Now().UTC().Format(time.RFC3339)
+
+	if h.pingFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, HealthResponse{
+			Status:    "degraded",
+			DB:        "down",
+			Timestamp: ts,
+		})
+		return
+	}
+
+	pingCtx, cancel := context.WithTimeout(r.Context(), healthPingTimeout)
+	defer cancel()
+
+	if err := h.pingFn(pingCtx); err != nil {
+		slog.Warn("health check db ping failed")
+		writeJSON(w, http.StatusServiceUnavailable, HealthResponse{
+			Status:    "degraded",
+			DB:        "down",
+			Timestamp: ts,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, HealthResponse{
+		Status:    "ok",
+		DB:        "up",
+		Timestamp: ts,
+	})
+}
+
+// GetMarketSkills handles GET /api/market-skills?days=30
+func (h *Handlers) GetMarketSkills(w http.ResponseWriter, r *http.Request) {
+	if h.market == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "market analyzer is not configured"})
+		return
+	}
+
+	days := parseMarketSkillsDays(r.URL.Query().Get("days"))
+	report, err := h.market.Analyze(r.Context(), days)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, report)
+}
+
+// ListJobs handles GET /api/jobs?status=&action=&role_family=&min_score=&search=&sort=&max_age_hours=&limit=&offset=
 func (h *Handlers) ListJobs(w http.ResponseWriter, r *http.Request) {
+	if h.listJobsFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "database is not configured"})
+		return
+	}
+
 	q := r.URL.Query()
 
 	filter := JobFilter{
-		Status:     nullableParam(q.Get("status")),
-		Action:     nullableParam(q.Get("action")),
-		RoleFamily: nullableParam(q.Get("role_family")),
-		Search:     nullableParam(q.Get("search")),
-		SortByDate: q.Get("sort") == "date",
-		Limit:      clampInt(parseIntDefault(q.Get("limit"), 50), 1, maxListLimit),
-		Offset:     clampInt(parseIntDefault(q.Get("offset"), 0), 0, 1_000_000),
+		Status:      nullableParam(q.Get("status")),
+		Action:      nullableParam(q.Get("action")),
+		RoleFamily:  nullableParam(q.Get("role_family")),
+		Search:      nullableParam(q.Get("search")),
+		Sort:        normalizeSort(q.Get("sort")),
+		MaxAgeHours: parseMaxAgeHours(q.Get("max_age_hours")),
+		Limit:       clampInt(parseIntDefault(q.Get("limit"), 50), 1, maxListLimit),
+		Offset:      clampInt(parseIntDefault(q.Get("offset"), 0), 0, 1_000_000),
 	}
 
 	if minScoreStr := q.Get("min_score"); minScoreStr != "" {
@@ -56,7 +141,7 @@ func (h *Handlers) ListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jobs, total, err := h.repo.ListJobs(r.Context(), filter)
+	jobs, total, err := h.listJobsFn(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -103,6 +188,72 @@ func (h *Handlers) UpdateJobStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("job status updated", "id", id, "status", body.Status)
+	writeJSON(w, http.StatusOK, job)
+}
+
+// UpdateJobTracking handles PATCH /api/jobs/{id}/tracking
+func (h *Handlers) UpdateJobTracking(w http.ResponseWriter, r *http.Request) {
+	id, ok := jobID(w, r)
+	if !ok {
+		return
+	}
+
+	if r.Body == nil {
+		writeError(w, http.StatusBadRequest, errBadRequest("invalid request body"))
+		return
+	}
+
+	var body TrackingUpdateRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, errBadRequest("invalid request body"))
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeError(w, http.StatusBadRequest, errBadRequest("invalid request body"))
+		return
+	}
+
+	if body.Notes != nil && utf8.RuneCountInString(*body.Notes) > maxTrackingNotesRunes {
+		writeError(w, http.StatusBadRequest, errBadRequest("notes exceed maximum length of 4000 characters"))
+		return
+	}
+
+	if body.OutreachStatus != nil && !allowedOutreachStatuses[*body.OutreachStatus] {
+		writeError(w, http.StatusBadRequest, errBadRequest("invalid outreach_status"))
+		return
+	}
+
+	var setFollowUpAt bool
+	var followUpAt *time.Time
+	if body.FollowUpAt != nil {
+		setFollowUpAt = true
+		parsed, err := parseFollowUpAt(*body.FollowUpAt)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		followUpAt = parsed
+	}
+
+	if h.updateTrackingFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "database is not configured"})
+		return
+	}
+
+	job, err := h.updateTrackingFn(r.Context(), id, TrackingUpdate{
+		Notes:          body.Notes,
+		OutreachStatus: body.OutreachStatus,
+		SetFollowUpAt:  setFollowUpAt,
+		FollowUpAt:     followUpAt,
+	})
+	if err != nil {
+		writeRepoError(w, err)
+		return
+	}
+
+	slog.Info("job tracking updated", "id", id)
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -431,12 +582,65 @@ func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, ErrorResponse{Error: msg})
 }
 
+func parseMarketSkillsDays(raw string) int {
+	if raw == "" {
+		return 30
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 30
+	}
+	if n > 90 {
+		return 90
+	}
+	return n
+}
+
+func parseMaxAgeHours(raw string) int {
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if n > maxAgeHoursLimit {
+		return maxAgeHoursLimit
+	}
+	return n
+}
+
+func normalizeSort(raw string) string {
+	switch raw {
+	case "date", "fresh_score", "score":
+		return raw
+	default:
+		return "score"
+	}
+}
+
+func parseFollowUpAt(raw string) (*time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		utc := t.UTC()
+		return &utc, nil
+	}
+	if t, err := time.Parse("2006-01-02", trimmed); err == nil {
+		utc := t.UTC()
+		return &utc, nil
+	}
+	return nil, errBadRequest("invalid follow_up_at format: expected RFC3339 or YYYY-MM-DD")
+}
+
 // writeRepoError repository hatalarını uygun HTTP durum koduna çevirir.
 func writeRepoError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, ErrNotFound)
-	case errors.Is(err, ErrInvalidStatus):
+	case errors.Is(err, ErrInvalidStatus), errors.Is(err, ErrInvalidOutreachStatus):
 		writeError(w, http.StatusBadRequest, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)

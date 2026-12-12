@@ -55,7 +55,7 @@ func NewPostgresPool(ctx context.Context, dsn string) (*PostgresPool, error) {
 		return nil, fmt.Errorf("postgres ping failed — is the container running?: %w", err)
 	}
 
-	// Idempotent şema kontrolü (Migration 001/002/003 kolonları, index ve trigger'ların her ortamda varlığını garanti eder)
+	// Idempotent şema kontrolü (Migration 001/002/003/004 kolonları, index ve trigger'ların her ortamda varlığını garanti eder)
 	if err := ensureSchema(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ensuring database schema: %w", err)
@@ -115,6 +115,12 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS interview_prep JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS score_breakdown JSONB;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cold_outreach JSONB;
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS outreach_status TEXT NOT NULL DEFAULT 'none';
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS follow_up_at TIMESTAMPTZ;
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
+		CREATE INDEX IF NOT EXISTS idx_jobs_effective_posted ON jobs (COALESCE(posted_at, scraped_at) DESC);
+		CREATE INDEX IF NOT EXISTS idx_jobs_follow_up_at ON jobs (follow_up_at) WHERE follow_up_at IS NOT NULL;
 
 		CREATE OR REPLACE FUNCTION set_updated_at()
 		RETURNS TRIGGER AS $$

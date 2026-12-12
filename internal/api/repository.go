@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,9 @@ var ErrNotFound = errors.New("job not found")
 // ErrInvalidStatus, izin verilen durum listesinde olmayan status değeri için döner (HTTP 400).
 var ErrInvalidStatus = errors.New("invalid status")
 
+// ErrInvalidOutreachStatus, izin verilen outreach_status listesinde olmayan değer için döner (HTTP 400).
+var ErrInvalidOutreachStatus = errors.New("invalid outreach status")
+
 // Repository handles all database queries for the dashboard API.
 type Repository struct {
 	pool *pgxpool.Pool
@@ -28,29 +32,43 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
+// Ping verifies PostgreSQL connectivity.
+func (r *Repository) Ping(ctx context.Context) error {
+	if r == nil || r.pool == nil {
+		return errors.New("database pool is not initialized")
+	}
+	return r.pool.Ping(ctx)
+}
+
 // JobFilter holds optional filters for listing jobs.
 // Pointer fields mean "not set" — nil is passed straight to SQL as NULL,
 // which the query treats as "don't filter on this".
 type JobFilter struct {
-	Status     *string
-	Action     *string
-	RoleFamily *string
-	MinScore   *float64
-	Search     *string
-	SortByDate bool
-	Limit      int
-	Offset     int
+	Status      *string
+	Action      *string
+	RoleFamily  *string
+	MinScore    *float64
+	Search      *string
+	Sort        string
+	MaxAgeHours int
+	Limit       int
+	Offset      int
 }
 
 const baseJobColumns = `
 	id, source, title, company, location, url,
 	COALESCE(description, ''), posted_at,
+	COALESCE(posted_at, scraped_at) AS effective_posted_at,
 	match_score::float8 AS match_score,
 	COALESCE(skill_overlap, '{}'),
 	COALESCE(missing_skills, '{}'),
 	COALESCE(red_flags, '{}'),
 	score_breakdown,
 	ai_action, ai_reasoning, role_family, status,
+	COALESCE(notes, ''),
+	COALESCE(outreach_status, 'none'),
+	follow_up_at,
+	applied_at,
 	(cover_letter IS NOT NULL AND cover_letter <> '' AND tailored_cv IS NOT NULL) AS has_tailored,
 	(interview_prep IS NOT NULL) AS has_interview_prep,
 	(cold_outreach IS NOT NULL) AS has_cold_outreach,
@@ -75,46 +93,94 @@ func escapeSearchParam(p *string) *string {
 	return &escaped
 }
 
-func buildListJobsQuery(sortByDate bool) string {
-	orderClause := "ORDER BY match_score DESC NULLS LAST, scraped_at DESC"
-	if sortByDate {
-		orderClause = "ORDER BY scraped_at DESC, match_score DESC NULLS LAST"
-	}
-	return fmt.Sprintf(`
-		SELECT %s
-		FROM jobs
-		WHERE match_score IS NOT NULL
+func buildJobsWhereClause(f JobFilter) (string, []any) {
+	searchParam := escapeSearchParam(f.Search)
+	args := []any{f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam}
+	where := `WHERE match_score IS NOT NULL
 		  AND ($1::text   IS NULL OR status = $1::text)
 		  AND ($2::text   IS NULL OR ai_action = $2::text)
 		  AND ($3::text   IS NULL OR role_family = $3::text)
 		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
-		  AND ($5::text   IS NULL OR title ILIKE '%%' || $5::text || '%%' ESCAPE '\' OR company ILIKE '%%' || $5::text || '%%' ESCAPE '\')
-		%s
-		LIMIT $6::int OFFSET $7::int
-	`, listJobColumns, orderClause)
+		  AND ($5::text   IS NULL OR title ILIKE '%' || $5::text || '%' ESCAPE '\' OR company ILIKE '%' || $5::text || '%' ESCAPE '\')`
+	if f.MaxAgeHours > 0 {
+		args = append(args, f.MaxAgeHours)
+		where += fmt.Sprintf("\n\t\t  AND COALESCE(posted_at, scraped_at) >= NOW() - make_interval(hours => $%d)", len(args))
+	}
+	return where, args
 }
 
-const countJobsQuery = `
-		SELECT COUNT(*)
-		FROM jobs
-		WHERE match_score IS NOT NULL
-		  AND ($1::text   IS NULL OR status = $1::text)
-		  AND ($2::text   IS NULL OR ai_action = $2::text)
-		  AND ($3::text   IS NULL OR role_family = $3::text)
-		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
-		  AND ($5::text   IS NULL OR title ILIKE '%' || $5::text || '%' ESCAPE '\' OR company ILIKE '%' || $5::text || '%' ESCAPE '\')
-	`
+func buildOrderByClause(sortMode string) string {
+	switch sortMode {
+	case "date":
+		return "ORDER BY COALESCE(posted_at, scraped_at) DESC, match_score DESC NULLS LAST"
+	case "fresh_score":
+		return "ORDER BY (COALESCE(match_score, 0) + CASE WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '24 hours' THEN 0.8 WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '72 hours' THEN 0.4 ELSE 0 END) DESC, COALESCE(posted_at, scraped_at) DESC"
+	default:
+		return "ORDER BY match_score DESC NULLS LAST, COALESCE(posted_at, scraped_at) DESC"
+	}
+}
 
-const updateStatusQuery = `UPDATE jobs SET status = $1::text, updated_at = NOW() WHERE id = $2::uuid`
+func buildListJobsQuery(f JobFilter) (string, []any) {
+	where, args := buildJobsWhereClause(f)
+	limitParam := len(args) + 1
+	offsetParam := len(args) + 2
+	args = append(args, f.Limit, f.Offset)
+	query := fmt.Sprintf(
+		"SELECT %s\n\t\tFROM jobs\n\t\t%s\n\t\t%s\n\t\tLIMIT $%d::int OFFSET $%d::int",
+		listJobColumns, where, buildOrderByClause(f.Sort), limitParam, offsetParam,
+	)
+	return query, args
+}
+
+func buildCountJobsQuery(f JobFilter) (string, []any) {
+	where, args := buildJobsWhereClause(f)
+	query := fmt.Sprintf("SELECT COUNT(*)\n\t\tFROM jobs\n\t\t%s", where)
+	return query, args
+}
+
+const updateStatusQuery = `
+	UPDATE jobs
+	SET status = $1::text,
+	    applied_at = CASE WHEN $1::text = 'applied' THEN COALESCE(applied_at, NOW()) ELSE applied_at END,
+	    updated_at = NOW()
+	WHERE id = $2::uuid`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanJob(row rowScanner) (JobDTO, error) {
+	var j JobDTO
+	var rawBreakdown []byte
+	if err := row.Scan(
+		&j.ID, &j.Source, &j.Title, &j.Company, &j.Location, &j.URL,
+		&j.Description, &j.PostedAt,
+		&j.EffectivePostedAt,
+		&j.MatchScore, &j.SkillOverlap, &j.MissingSkills, &j.RedFlags,
+		&rawBreakdown,
+		&j.AIAction, &j.AIReasoning, &j.RoleFamily, &j.Status,
+		&j.Notes,
+		&j.OutreachStatus,
+		&j.FollowUpAt,
+		&j.AppliedAt,
+		&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
+	); err != nil {
+		return JobDTO{}, err
+	}
+	if len(rawBreakdown) > 0 {
+		var sb analyzer.ScoreBreakdown
+		if err := json.Unmarshal(rawBreakdown, &sb); err == nil {
+			j.ScoreBreakdown = &sb
+		}
+	}
+	return j, nil
+}
 
 // ListJobs returns jobs matching the given filter, sorted and paginated.
 func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, error) {
-	query := buildListJobsQuery(f.SortByDate)
-	searchParam := escapeSearchParam(f.Search)
+	query, args := buildListJobsQuery(f)
 
-	rows, err := r.pool.Query(ctx, query,
-		f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam, f.Limit, f.Offset,
-	)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing jobs: %w", err)
 	}
@@ -122,23 +188,9 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 
 	jobs := make([]JobDTO, 0)
 	for rows.Next() {
-		var j JobDTO
-		var rawBreakdown []byte
-		if err := rows.Scan(
-			&j.ID, &j.Source, &j.Title, &j.Company, &j.Location, &j.URL,
-			&j.Description, &j.PostedAt,
-			&j.MatchScore, &j.SkillOverlap, &j.MissingSkills, &j.RedFlags,
-			&rawBreakdown,
-			&j.AIAction, &j.AIReasoning, &j.RoleFamily, &j.Status,
-			&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
-		); err != nil {
+		j, err := scanJob(rows)
+		if err != nil {
 			return nil, 0, fmt.Errorf("scanning job row: %w", err)
-		}
-		if len(rawBreakdown) > 0 {
-			var sb analyzer.ScoreBreakdown
-			if err := json.Unmarshal(rawBreakdown, &sb); err == nil {
-				j.ScoreBreakdown = &sb
-			}
 		}
 		jobs = append(jobs, j)
 	}
@@ -158,10 +210,8 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 // ignoring pagination — used for the "Total: N" UI element.
 func (r *Repository) countJobs(ctx context.Context, f JobFilter) (int, error) {
 	var total int
-	searchParam := escapeSearchParam(f.Search)
-	err := r.pool.QueryRow(ctx, countJobsQuery,
-		f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam,
-	).Scan(&total)
+	query, args := buildCountJobsQuery(f)
+	err := r.pool.QueryRow(ctx, query, args...).Scan(&total)
 	return total, err
 }
 
@@ -169,27 +219,12 @@ func (r *Repository) countJobs(ctx context.Context, f JobFilter) (int, error) {
 func (r *Repository) GetJob(ctx context.Context, id string) (*JobDTO, error) {
 	query := fmt.Sprintf(`SELECT %s FROM jobs WHERE id = $1::uuid`, baseJobColumns)
 
-	var j JobDTO
-	var rawBreakdown []byte
-	err := r.pool.QueryRow(ctx, query, id).Scan(
-		&j.ID, &j.Source, &j.Title, &j.Company, &j.Location, &j.URL,
-		&j.Description, &j.PostedAt,
-		&j.MatchScore, &j.SkillOverlap, &j.MissingSkills, &j.RedFlags,
-		&rawBreakdown,
-		&j.AIAction, &j.AIReasoning, &j.RoleFamily, &j.Status,
-		&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
-	)
+	j, err := scanJob(r.pool.QueryRow(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("getting job %s: %w", id, err)
-	}
-	if len(rawBreakdown) > 0 {
-		var sb analyzer.ScoreBreakdown
-		if err := json.Unmarshal(rawBreakdown, &sb); err == nil {
-			j.ScoreBreakdown = &sb
-		}
 	}
 	return &j, nil
 }
@@ -198,6 +233,69 @@ func (r *Repository) GetJob(ctx context.Context, id string) (*JobDTO, error) {
 var allowedStatuses = map[string]bool{
 	"new": true, "seen": true, "applied": true,
 	"interview": true, "rejected": true, "offer": true, "skipped": true,
+}
+
+// allowedOutreachStatuses defines the valid outreach_status enum values.
+var allowedOutreachStatuses = map[string]bool{
+	"none":        true,
+	"drafted":     true,
+	"sent":        true,
+	"followed_up": true,
+	"replied":     true,
+}
+
+// TrackingUpdate holds partial updates for a job's tracking fields.
+type TrackingUpdate struct {
+	Notes          *string
+	OutreachStatus *string
+	SetFollowUpAt  bool
+	FollowUpAt     *time.Time // SetFollowUpAt true ve FollowUpAt nil ise NULL'a temizlenir
+}
+
+func buildUpdateTrackingQuery(id string, u TrackingUpdate) (string, []any) {
+	sets := []string{"updated_at = NOW()"}
+	args := make([]any, 0, 4)
+
+	if u.Notes != nil {
+		args = append(args, *u.Notes)
+		sets = append(sets, fmt.Sprintf("notes = $%d::text", len(args)))
+	}
+	if u.OutreachStatus != nil {
+		args = append(args, *u.OutreachStatus)
+		sets = append(sets, fmt.Sprintf("outreach_status = $%d::text", len(args)))
+	}
+	if u.SetFollowUpAt {
+		args = append(args, u.FollowUpAt)
+		sets = append(sets, fmt.Sprintf("follow_up_at = $%d::timestamptz", len(args)))
+	}
+
+	args = append(args, id)
+	idParam := len(args)
+
+	query := fmt.Sprintf(
+		"UPDATE jobs SET %s WHERE id = $%d::uuid RETURNING %s",
+		strings.Join(sets, ", "),
+		idParam,
+		baseJobColumns,
+	)
+	return query, args
+}
+
+// UpdateTracking updates human-in-the-loop tracking fields and returns the updated JobDTO.
+func (r *Repository) UpdateTracking(ctx context.Context, id string, u TrackingUpdate) (*JobDTO, error) {
+	if u.OutreachStatus != nil && !allowedOutreachStatuses[*u.OutreachStatus] {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidOutreachStatus, *u.OutreachStatus)
+	}
+
+	query, args := buildUpdateTrackingQuery(id, u)
+	j, err := scanJob(r.pool.QueryRow(ctx, query, args...))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("updating tracking for job %s: %w", id, err)
+	}
+	return &j, nil
 }
 
 // UpdateStatus changes a job's tracking status.
@@ -447,6 +545,12 @@ func (r *Repository) GetColdOutreach(ctx context.Context, id string) (*ColdOutre
 	return &res, nil
 }
 
+const saveColdOutreachQuery = `
+	UPDATE jobs
+	SET cold_outreach = $1::jsonb,
+	    outreach_status = CASE WHEN COALESCE(outreach_status, 'none') = 'none' THEN 'drafted' ELSE outreach_status END
+	WHERE id = $2::uuid`
+
 // SaveColdOutreach stores the generated cold outreach messages in the jobs table.
 func (r *Repository) SaveColdOutreach(ctx context.Context, id string, assets any) error {
 	rawJSON, err := json.Marshal(assets)
@@ -454,8 +558,7 @@ func (r *Repository) SaveColdOutreach(ctx context.Context, id string, assets any
 		return fmt.Errorf("marshaling cold outreach: %w", err)
 	}
 
-	query := `UPDATE jobs SET cold_outreach = $1::jsonb WHERE id = $2::uuid`
-	_, err = r.pool.Exec(ctx, query, rawJSON, id)
+	_, err = r.pool.Exec(ctx, saveColdOutreachQuery, rawJSON, id)
 	if err != nil {
 		return fmt.Errorf("saving cold outreach: %w", err)
 	}

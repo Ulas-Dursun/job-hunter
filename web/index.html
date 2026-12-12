@@ -168,6 +168,11 @@
 
                 <!-- Right: Action Controls -->
                 <div class="flex items-center gap-2.5">
+                    <button id="market-skills-toggle-btn" onclick="toggleMarketSkillsPanel()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-dark-card hover:border-cyan-500/40 text-dark-text hover:text-cyan-300 border border-dark-border transition whitespace-nowrap" title="Piyasa yetenek açığı ve en çok aranan becerileri görüntüle">
+                        <span>📊</span>
+                        <span>Yetenek Açığı</span>
+                    </button>
+
                     <button onclick="load(true)" class="p-2 rounded-lg bg-dark-card border border-dark-border hover:border-cyan-500/40 text-dark-text hover:text-cyan-400 transition" title="Yenile">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                     </button>
@@ -276,9 +281,18 @@
                     <option value="skipped">Geçildi</option>
                 </select>
 
+                <!-- Age / Freshness Filter Dropdown -->
+                <select id="age-filter" onchange="setMaxAge(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
+                    <option value="">⏱️ Tüm Tarihler</option>
+                    <option value="24">⚡ Son 24 Saat</option>
+                    <option value="72">🕒 Son 72 Saat</option>
+                    <option value="168">📅 Son 7 Gün</option>
+                </select>
+
                 <!-- Sort Dropdown -->
                 <select id="sort-select" onchange="setSort(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
                     <option value="score">↓ En Yüksek Skor</option>
+                    <option value="fresh_score">⚡ Taze + Yüksek Skor</option>
                     <option value="date">↓ En Yeni İlanlar</option>
                 </select>
 
@@ -295,6 +309,40 @@
                 </div>
             </div>
         </div>
+
+        <!-- 2b. COLLAPSIBLE SKILL-GAP MARKET ANALYTICS PANEL -->
+        <section id="market-skills-panel" class="hidden bg-dark-surface border border-cyan-500/25 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-dark-border pb-3">
+                <div class="space-y-0.5">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h2 class="text-sm font-bold text-dark-textHeading flex items-center gap-1.5">
+                            <span>📊</span>
+                            <span>Piyasa Yetenek Açığı (Skill-Gap Analizi)</span>
+                        </h2>
+                        <span id="market-skills-meta" class="text-[11px] font-mono text-dark-textMuted"></span>
+                    </div>
+                    <p class="text-[11px] text-dark-textMuted">Eksik veya güçlendirilecek bir beceriye tıklayarak ilgili ilanları hemen filtreleyebilirsin.</p>
+                </div>
+
+                <div class="flex items-center gap-2 flex-wrap">
+                    <div class="flex items-center bg-dark-card border border-dark-border rounded-lg p-0.5 text-[11px]" id="market-skills-periods">
+                        <button type="button" onclick="setMarketSkillsDays(7)" data-days="7" class="ms-period-btn px-2.5 py-1 rounded-md font-medium text-dark-text hover:text-white transition">7 Gün</button>
+                        <button type="button" onclick="setMarketSkillsDays(14)" data-days="14" class="ms-period-btn px-2.5 py-1 rounded-md font-medium text-dark-text hover:text-white transition">14 Gün</button>
+                        <button type="button" onclick="setMarketSkillsDays(30)" data-days="30" class="ms-period-btn px-2.5 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition">30 Gün</button>
+                    </div>
+                    <button type="button" onclick="refreshMarketSkills()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-dark-card border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition" title="Veriyi sunucudan yeniden yükle">
+                        🔄 Yenile
+                    </button>
+                    <button type="button" onclick="toggleMarketSkillsPanel()" class="p-1.5 rounded-lg bg-dark-card border border-dark-border text-dark-textMuted hover:text-white transition" title="Paneli Kapat">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div id="market-skills-body">
+                <!-- Dynamic content rendered by JS -->
+            </div>
+        </section>
 
         <!-- 3. FEED HEADER / META -->
         <div class="flex items-center justify-between text-xs text-dark-textMuted px-1">
@@ -416,6 +464,55 @@
                     </div>
                 </div>
 
+                <!-- Human-in-the-Loop Safe Tracking & Mini CRM -->
+                <div id="modal-tracking-panel" class="p-4 rounded-xl bg-dark-card border border-dark-border space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 font-semibold text-dark-textHeading text-sm">
+                            <span>🛡️</span>
+                            <span>Güvenli Takip &amp; Notlar (İnsan Onaylı)</span>
+                        </div>
+                        <div class="flex items-center gap-2 text-[11px]">
+                            <span id="modal-applied-at" class="hidden px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono"></span>
+                            <span id="modal-tracking-saved-badge" class="hidden px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold">✓ Kaydedildi</span>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="space-y-1">
+                            <label for="modal-outreach-status" class="block text-[11px] font-medium text-dark-textMuted">Outreach Durumu</label>
+                            <select id="modal-outreach-status" class="w-full px-2.5 py-1.5 rounded-lg bg-dark-surface border border-dark-border text-xs text-dark-textHeading focus:outline-none focus:border-cyan-400/60">
+                                <option value="none">Henüz Yok</option>
+                                <option value="drafted">Taslak Hazır</option>
+                                <option value="sent">Gönderildi</option>
+                                <option value="followed_up">Takip Edildi</option>
+                                <option value="replied">Yanıt Geldi</option>
+                            </select>
+                        </div>
+
+                        <div class="space-y-1">
+                            <label for="modal-followup-date" class="block text-[11px] font-medium text-dark-textMuted">Takip Tarihi (Follow-up)</label>
+                            <div class="flex items-center gap-1.5">
+                                <input type="date" id="modal-followup-date" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-dark-surface border border-dark-border text-xs text-dark-textHeading focus:outline-none focus:border-cyan-400/60 [color-scheme:dark]">
+                                <button type="button" onclick="setFollowUpDaysAhead(5)" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition whitespace-nowrap" title="Bugünden 5 gün sonraya ayarla">+5 Gün</button>
+                                <button type="button" onclick="clearFollowUpDate()" class="px-2 py-1.5 rounded-lg text-[11px] font-medium bg-dark-surface hover:bg-white/5 text-dark-textMuted hover:text-white border border-dark-border transition whitespace-nowrap" title="Takip tarihini temizle">Temizle</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="modal-notes-input" class="block text-[11px] font-medium text-dark-textMuted">Kişisel Notlar</label>
+                        <textarea id="modal-notes-input" rows="2" maxlength="4000" placeholder="İletişim kurulan kişi, mülakat notu, takip hatırlatması..." class="w-full px-3 py-2 rounded-lg bg-dark-surface border border-dark-border text-xs text-dark-textHeading placeholder-dark-textMuted focus:outline-none focus:border-cyan-400/60 resize-y transition"></textarea>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <span class="text-[10px] text-dark-textMuted">Otomatik başvuru veya mesaj gönderimi yapılmaz; tüm adımlar insan onaylıdır.</span>
+                        <button type="button" id="modal-save-tracking-btn" onclick="saveJobTracking()" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5 whitespace-nowrap">
+                            <span>💾</span>
+                            <span>Takibi Kaydet</span>
+                        </button>
+                    </div>
+                </div>
+
                 <!-- ATS Tailored Assets Section (Cover Letter & Tailored CV Bullets) -->
                 <div id="modal-tailor-container" class="hidden rounded-xl border border-cyan-500/30 bg-dark-card/90 overflow-hidden shadow-2xl space-y-4 p-5 transition-all">
                     
@@ -487,9 +584,9 @@
                     <!-- Content: Tab 1 (Cover Letter) -->
                     <div id="tailor-content-letter" class="space-y-2">
                         <div class="flex items-center justify-between text-[11px] text-dark-textMuted">
-                            <span>Pozisyona ve şirkete özel kurgulanmış, doğal mühendis dilinde İngilizce ön yazı:</span>
+                            <span>Pozisyona ve şirkete özel kurgulanmış, doğal mühendis dilinde İngilizce ön yazı (kopyalamadan önce düzenleyebilirsin):</span>
                         </div>
-                        <div id="tailor-letter-text" class="whitespace-pre-line p-4 rounded-xl bg-black/40 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed max-h-72 overflow-y-auto select-all"></div>
+                        <textarea id="tailor-letter-text" rows="10" class="w-full p-4 rounded-xl bg-black/40 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 focus:ring-1 focus:ring-cyan-400/20 resize-y transition" placeholder="Ön yazı burada görünecek..."></textarea>
                     </div>
 
                     <!-- Content: Tab 2 (CV Bullets & Summary) -->
@@ -598,7 +695,7 @@
                                     📋 Kopyala
                                 </button>
                             </div>
-                            <div id="outreach-linkedin-note" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                            <textarea id="outreach-linkedin-note" rows="3" maxlength="500" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="LinkedIn bağlantı notu..."></textarea>
                         </div>
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
@@ -610,7 +707,7 @@
                                     📋 Kopyala
                                 </button>
                             </div>
-                            <div id="outreach-linkedin-dm" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                            <textarea id="outreach-linkedin-dm" rows="4" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="LinkedIn DM taslağı..."></textarea>
                         </div>
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
@@ -626,7 +723,7 @@
                                 <span class="font-semibold text-dark-textMuted">Konu:</span>
                                 <span id="outreach-email-subject" class="text-slate-100 select-all"></span>
                             </div>
-                            <div id="outreach-email-body" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                            <textarea id="outreach-email-body" rows="6" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="Cold email içeriği..."></textarea>
                         </div>
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
@@ -638,7 +735,7 @@
                                     📋 Kopyala
                                 </button>
                             </div>
-                            <div id="outreach-follow-up" class="whitespace-pre-line text-xs text-slate-200 leading-relaxed select-all"></div>
+                            <textarea id="outreach-follow-up" rows="3" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="Takip mesajı taslağı..."></textarea>
                         </div>
                     </div>
                 </div>

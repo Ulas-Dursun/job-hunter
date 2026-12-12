@@ -11,6 +11,8 @@ import json
 import logging
 import re
 import time
+from datetime import date, datetime
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -65,6 +67,62 @@ def _should_drop_kariyer_title(title: str) -> bool:
         if bad in low:
             return True
     return False
+
+
+def _is_job_posting(node: dict) -> bool:
+    """JSON-LD düğümünün schema.org JobPosting tipinde olup olmadığını kontrol eder."""
+    node_type = node.get("@type")
+    if isinstance(node_type, str):
+        return node_type.rsplit("/", 1)[-1].rsplit(":", 1)[-1] == "JobPosting"
+    if isinstance(node_type, list):
+        return any(
+            isinstance(item, str)
+            and item.rsplit("/", 1)[-1].rsplit(":", 1)[-1] == "JobPosting"
+            for item in node_type
+        )
+    return False
+
+
+def _iter_job_postings(data):
+    """Üst düzey dict, liste ve @graph dizileri içindeki tüm JobPosting bloklarını üretir."""
+    if isinstance(data, dict):
+        if _is_job_posting(data):
+            yield data
+        graph = data.get("@graph")
+        if graph is not None:
+            yield from _iter_job_postings(graph)
+    elif isinstance(data, list):
+        for item in data:
+            yield from _iter_job_postings(item)
+
+
+def _normalize_date_posted(raw: object) -> str | None:
+    """
+    schema.org datePosted değerini Go parsePostedAt() ile uyumlu ISO-8601 string'e normalleştirir.
+    Eksik, boş veya geçersiz/ayrıştırılamayan değerlerde None döner.
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+
+    # Salt tarih (YYYY-MM-DD) geldiğinde gereksiz saat/TZ eklemeden koru (Go time.DateOnly ile uyumlu)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return date.fromisoformat(value).isoformat()
+        except ValueError:
+            return None
+
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+    # Go parsePostedAt() naive mikrosaniye formatını kabul etmez; TZ yoksa mikrosaniyeyi temizle
+    if dt.tzinfo is None and dt.microsecond:
+        dt = dt.replace(microsecond=0)
+    return dt.isoformat()
 
 
 class KariyerNetSource(BaseSource):
@@ -147,7 +205,7 @@ class KariyerNetSource(BaseSource):
                     logger.warning("kariyer_net non-200 status=%d url=%s", resp.status_code, list_url)
                     continue
 
-                soup = BeautifulSoup(resp.text, "html.parser")
+                soup = BeautifulSoup(resp.text or "", "html.parser")
                 cards = soup.select("a.k-ad-card")
                 if not cards:
                     # Nuxt DOM sınıfı değişirse yedek seçicileri dene
@@ -161,30 +219,37 @@ class KariyerNetSource(BaseSource):
 
                 for card in cards:
                     href = (card.get("href") or "").strip()
-                    if not href or "/is-ilani/" not in href:
+                    if not href:
+                        continue
+                    full_url = urljoin(_BASE_URL, href)
+                    if "/is-ilani/" not in full_url:
                         continue
 
                     ext_id = self._extract_id(href)
                     if ext_id in seen_ids:
                         continue
-                    seen_ids.add(ext_id)
 
                     title_el = card.select_one('.k-ad-card-title, [data-test="ad-card-title"]')
                     comp_el = card.select_one('.subtitle, [data-test="subtitle"]')
                     loc_el = card.select_one('.location, [data-test="location"]')
 
                     title = " ".join(title_el.get_text(" ", strip=True).split()) if title_el else ""
-                    company = " ".join(comp_el.get_text(" ", strip=True).split()) if comp_el else "Kariyer.net İşveren"
-                    loc_text = " ".join(loc_el.get_text(" ", strip=True).split()) if loc_el else (location or "İstanbul, Turkey")
+                    if not title:
+                        continue
+                    seen_ids.add(ext_id)
 
-                    if not title or _should_drop_kariyer_title(title):
+                    raw_company = " ".join(comp_el.get_text(" ", strip=True).split()) if comp_el else ""
+                    company = raw_company or "Kariyer.net İşveren"
+                    raw_loc = " ".join(loc_el.get_text(" ", strip=True).split()) if loc_el else ""
+                    loc_text = raw_loc or (location or "İstanbul, Turkey")
+
+                    if _should_drop_kariyer_title(title):
                         continue
 
                     if details_fetched >= self.max_details_per_cycle:
                         break
 
-                    full_url = href if href.startswith("http") else f"{_BASE_URL}{href}"
-                    description = self._fetch_detail_description(full_url)
+                    description, posted_at = self._fetch_detail(full_url)
                     details_fetched += 1
                     if self._last_detail_status in (403, 429):
                         logger.warning(
@@ -207,6 +272,7 @@ class KariyerNetSource(BaseSource):
                             company=company,
                             location=loc_text,
                             description=description,
+                            posted_at=posted_at,
                         )
                     )
                 if blocked_stop:
@@ -217,19 +283,53 @@ class KariyerNetSource(BaseSource):
         logger.info("kariyer_net fetched %d pre-filtered jobs (%d detail pages)", len(jobs), details_fetched)
         return jobs
 
-    def _fetch_detail_description(self, url: str) -> str:
+    @staticmethod
+    def _extract_jsonld_details(
+        soup: BeautifulSoup, *, extract_description: bool = True
+    ) -> tuple[str, str | None]:
+        """Sayfadaki schema.org JobPosting JSON-LD bloklarından (yedek açıklama, posted_at) çıkarır."""
+        fallback_desc = ""
+        posted_at: str | None = None
+
+        for ld in soup.find_all("script", type=re.compile(r"application/ld\+json", re.I)):
+            raw_ld = (ld.string if ld.string is not None else ld.get_text()).strip()
+            if not raw_ld:
+                continue
+            try:
+                obj = json.loads(raw_ld)
+            except Exception:
+                continue
+
+            for posting in _iter_job_postings(obj):
+                if posted_at is None:
+                    # Yalnızca datePosted kullanılır; validThrough hiçbir zaman posted_at yerine kullanılmaz.
+                    posted_at = _normalize_date_posted(posting.get("datePosted"))
+                if extract_description and not fallback_desc:
+                    desc = posting.get("description")
+                    if isinstance(desc, str) and desc.strip():
+                        clean = " ".join(BeautifulSoup(desc, "html.parser").get_text(" ", strip=True).split())
+                        if clean:
+                            fallback_desc = clean[:MAX_DESCRIPTION_CHARS]
+                if posted_at is not None and (not extract_description or fallback_desc):
+                    return fallback_desc, posted_at
+
+        return fallback_desc, posted_at
+
+    def _fetch_detail(self, url: str) -> tuple[str, str | None]:
+        """İlan detay sayfasından (açıklama, ISO-8601 posted_at) ikilisini döner."""
         self._last_detail_status = None
         try:
             resp = self._http_get(url, timeout=10)
             self._last_detail_status = resp.status_code
             if resp.status_code in (429, 403):
                 logger.warning("kariyer_net detail rate-limited/blocked status=%d url=%s", resp.status_code, url)
-                return ""
+                return "", None
             if resp.status_code != 200:
                 logger.debug("kariyer_net detail non-200 status=%d url=%s", resp.status_code, url)
-                return ""
+                return "", None
 
-            soup = BeautifulSoup(resp.text, "html.parser")
+            soup = BeautifulSoup(resp.text or "", "html.parser")
+            dom_desc = ""
             node = (
                 soup.select_one(".job-detail-qualifications")
                 or soup.select_one(".job-detail-content")
@@ -240,28 +340,23 @@ class KariyerNetSource(BaseSource):
             if node:
                 text = " ".join(node.get_text(" ", strip=True).split())
                 if len(text) >= 40:
-                    return text[:MAX_DESCRIPTION_CHARS]
+                    dom_desc = text[:MAX_DESCRIPTION_CHARS]
 
-            # Yedek: schema.org JobPosting JSON-LD
-            for ld in soup.find_all("script", {"type": "application/ld+json"}):
-                if not ld.string:
-                    continue
-                try:
-                    obj = json.loads(ld.string)
-                    if isinstance(obj, dict) and obj.get("@type") == "JobPosting":
-                        desc = obj.get("description", "")
-                        if desc:
-                            clean = " ".join(BeautifulSoup(desc, "html.parser").get_text(" ", strip=True).split())
-                            if clean:
-                                return clean[:MAX_DESCRIPTION_CHARS]
-                except Exception:
-                    continue
+            # DOM açıklaması bulunsa bile JSON-LD içindeki datePosted bilgisini mutlaka çıkar
+            ld_desc, posted_at = self._extract_jsonld_details(soup, extract_description=not dom_desc)
+            description = dom_desc or ld_desc
+            if not description:
+                logger.debug("kariyer_net detail description selector matched empty for url=%s", url)
+                return "", None
 
-            logger.debug("kariyer_net detail description selector matched empty for url=%s", url)
-            return ""
+            return description, posted_at
         except Exception as exc:
             logger.debug("kariyer_net detail fetch error url=%s: %s", url, exc)
-            return ""
+            return "", None
+
+    def _fetch_detail_description(self, url: str) -> str:
+        description, _ = self._fetch_detail(url)
+        return description
 
     @staticmethod
     def _extract_id(href: str) -> str:

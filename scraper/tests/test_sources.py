@@ -82,7 +82,7 @@ from scraper.sources.coderspace_source import CoderspaceSource  # noqa: E402
 from scraper.sources.eurocontrol_source import EurocontrolSource  # noqa: E402
 from scraper.sources.filters import is_target_location, is_tech_title  # noqa: E402
 from scraper.sources.jobspy_source import JobSpySource, resolve_indeed_country  # noqa: E402
-from scraper.sources.kariyer_source import KariyerNetSource  # noqa: E402
+from scraper.sources.kariyer_source import KariyerNetSource, _normalize_date_posted  # noqa: E402
 from scraper.sources.techcareer_source import TechcareerSource  # noqa: E402
 
 
@@ -856,6 +856,139 @@ class TestPhaseBSources(unittest.TestCase):
         self.assertEqual(skipped, 1)
         self.assertEqual(producer.last_batch_errors, 1)
         self.assertEqual(producer.total_errors, 1)
+
+    def test_kariyer_jsonld_date_posted_and_graph_normalization(self):
+        list_html = """
+        <a class="k-ad-card" href="/is-ilani/acme-yazilim-201">
+            <span class="k-ad-card-title">Yazılım Mühendisi</span>
+            <span class="subtitle">Acme</span>
+            <span class="location">İstanbul</span>
+        </a>
+        <a class="k-ad-card" href="/is-ilani/beta-backend-202">
+            <span class="k-ad-card-title">Backend Developer</span>
+            <span class="subtitle">Beta</span>
+            <span class="location">Ankara</span>
+        </a>
+        <a class="k-ad-card" href="is-ilani/gamma-python-203">
+            <span class="k-ad-card-title">Python Developer</span>
+            <span class="subtitle">   </span>
+            <span class="location">İzmir</span>
+        </a>
+        """
+        detail_top_level = """
+        <div class="job-detail-qualifications">Python, Go ve PostgreSQL ile ölçeklenebilir backend geliştirme deneyimi.</div>
+        <script type="application/ld+json">
+        {"@context": "https://schema.org", "@type": "JobPosting", "datePosted": "2026-12-10", "validThrough": "2027-01-10"}
+        </script>
+        """
+        detail_graph = """
+        <script type="application/ld+json; charset=utf-8">
+        {
+            "@context": "https://schema.org",
+            "@graph": [
+                {"@type": "Organization", "name": "Beta"},
+                {
+                    "@type": ["JobPosting"],
+                    "datePosted": "2026-12-09T14:30:00+0300",
+                    "validThrough": "2027-01-20",
+                    "description": "<p>Go and PostgreSQL microservices.</p>"
+                }
+            ]
+        }
+        </script>
+        """
+        detail_list = """
+        <script type="application/ld+json">
+        [
+            {"@type": "BreadcrumbList"},
+            {
+                "@type": "https://schema.org/JobPosting",
+                "datePosted": "2026-12-08T08:00:00Z",
+                "description": "<p>Python backend systems.</p>"
+            }
+        ]
+        </script>
+        """
+        src = KariyerNetSource({"category_slugs": ["yazilim-muhendisi"]})
+        responses = [
+            MagicMock(status_code=200, text=list_html),
+            MagicMock(status_code=200, text=detail_top_level),
+            MagicMock(status_code=200, text=detail_graph),
+            MagicMock(status_code=200, text=detail_list),
+        ]
+        with patch.object(src, "_http_get", side_effect=responses), patch(
+            "scraper.sources.kariyer_source.time.sleep"
+        ):
+            jobs = src.fetch(["yazilim"], "Istanbul, Turkey")
+
+        self.assertEqual(len(jobs), 3)
+        self.assertEqual(jobs[0].posted_at, "2026-12-10")
+        self.assertIn("ölçeklenebilir backend", jobs[0].description)
+        self.assertEqual(jobs[1].posted_at, "2026-12-09T14:30:00+03:00")
+        self.assertEqual(jobs[1].description, "Go and PostgreSQL microservices.")
+        self.assertEqual(jobs[2].posted_at, "2026-12-08T08:00:00+00:00")
+        self.assertEqual(jobs[2].url, "https://www.kariyer.net/is-ilani/gamma-python-203")
+        self.assertEqual(jobs[2].company, "Kariyer.net İşveren")
+
+        self.assertEqual(_normalize_date_posted("2026-12-10T10:15:00.123456"), "2026-12-10T10:15:00")
+        self.assertEqual(_normalize_date_posted("2026-12-10 10:15:00+03:00"), "2026-12-10T10:15:00+03:00")
+        self.assertEqual(_normalize_date_posted("2026-12-10T10:15:00.123Z"), "2026-12-10T10:15:00.123000+00:00")
+
+    def test_kariyer_jsonld_missing_or_malformed_date_posted_safe(self):
+        list_html = """
+        <a class="k-ad-card" href="/is-ilani/acme-yazilim-301">
+            <span class="k-ad-card-title">Yazılım Mühendisi</span>
+            <span class="subtitle">Acme</span>
+            <span class="location">İstanbul</span>
+        </a>
+        <a class="k-ad-card" href="/is-ilani/beta-yazilim-302">
+            <span class="k-ad-card-title">Backend Developer</span>
+            <span class="subtitle">Beta</span>
+            <span class="location">İstanbul</span>
+        </a>
+        <a class="k-ad-card" href="/is-ilani/gamma-yazilim-303">
+            <span class="k-ad-card-title">Data Analyst</span>
+            <span class="subtitle">Gamma</span>
+            <span class="location">İstanbul</span>
+        </a>
+        """
+        # 1) datePosted yok ama validThrough var -> kesinlikle validThrough kullanılmamalı
+        detail_only_valid_through = """
+        <div class="job-detail-qualifications">Python SQL backend geliştirme ve mikroservis mimarisi tecrübesi.</div>
+        <script type="application/ld+json">
+        {"@context": "https://schema.org", "@type": "JobPosting", "validThrough": "2027-01-15"}
+        </script>
+        """
+        # 2) Bozuk datePosted değeri
+        detail_bad_date = """
+        <div class="job-detail-qualifications">PostgreSQL ve Docker bilen yazılım mühendisi aranmaktadır.</div>
+        <script type="application/ld+json">
+        {"@context": "https://schema.org", "@type": "JobPosting", "datePosted": "not-a-valid-date"}
+        </script>
+        """
+        # 3) Bozuk JSON-LD söz dizimi
+        detail_bad_json = """
+        <div class="job-detail-qualifications">Veri analizi, SQL ve Python raporlama deneyimi gerekmektedir.</div>
+        <script type="application/ld+json">{broken json</script>
+        """
+        src = KariyerNetSource({"category_slugs": ["yazilim-muhendisi"]})
+        responses = [
+            MagicMock(status_code=200, text=list_html),
+            MagicMock(status_code=200, text=detail_only_valid_through),
+            MagicMock(status_code=200, text=detail_bad_date),
+            MagicMock(status_code=200, text=detail_bad_json),
+        ]
+        with patch.object(src, "_http_get", side_effect=responses), patch(
+            "scraper.sources.kariyer_source.time.sleep"
+        ):
+            jobs = src.fetch(["yazilim"], "Istanbul, Turkey")
+
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            self.assertIsNone(job.posted_at)
+
+        for bad in (None, "", "   ", "NaT", "None", "2026-02-30", "invalid-date", 1733800000, ["2026-12-10"]):
+            self.assertIsNone(_normalize_date_posted(bad), f"expected None for {bad!r}")
 
 
 if __name__ == "__main__":

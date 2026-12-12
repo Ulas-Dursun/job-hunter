@@ -102,7 +102,8 @@ func main() {
 
 	// ── 7b. Dashboard API Server & ATS Tailor Service ─────────────────────────
 	tailorService := analyzer.NewTailorService(&cfg.Gemini, &cfg.Candidate)
-	api.StartServer(ctx, cfg.Server.DashboardPort, pg.Pool(), tailorService)
+	marketAnalyzer := intelligence.NewAnalyzer(pg.Pool(), collectCandidateSkills(cfg.Candidate.Skills))
+	api.StartServer(ctx, cfg.Server.DashboardPort, pg.Pool(), tailorService, marketAnalyzer)
 	dashboardURL := fmt.Sprintf("http://localhost:%d", cfg.Server.DashboardPort)
 	slog.Info("════════════════════════════════════════")
 	slog.Info("  📊 DASHBOARD READY")
@@ -229,6 +230,18 @@ func waitForServerStop(addr string, maxWait time.Duration) {
 		_ = conn.Close()
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func collectCandidateSkills(s config.SkillsConfig) []string {
+	var skills []string
+	skills = append(skills, s.Languages...)
+	skills = append(skills, s.Frameworks...)
+	skills = append(skills, s.Databases...)
+	skills = append(skills, s.OS...)
+	skills = append(skills, s.Infra...)
+	skills = append(skills, s.Cloud...)
+	skills = append(skills, s.Concepts...)
+	return skills
 }
 
 func countEnabledSources(cfg *config.Config) int {

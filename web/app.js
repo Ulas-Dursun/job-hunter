@@ -11,10 +11,15 @@ const STATE = {
     kanbanMinScore: 0,
     action: '',
     status: '',
-    sort: 'score',
+    maxAgeHours: '',    // '' | '24' | '72' | '168'
+    sort: 'score',      // 'score' | 'fresh_score' | 'date'
     limit: 20,
     page: 1,
-    selectedJob: null
+    selectedJob: null,
+    marketSkillsOpen: false,
+    marketSkillsDays: 30,
+    marketSkillsCache: {},
+    marketSkillsLoading: false
 }
 
 // ── Kanban Columns Configuration ──────────────────────────────────
@@ -96,11 +101,17 @@ const API = {
     },
     getJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, {}, 'İlan detayı alınamadı'),
     getStats: () => requestJSON('/api/stats', {}, 'İstatistikler yüklenemedi'),
+    getMarketSkills: (days = 30) => requestJSON(`/api/market-skills?days=${encodeURIComponent(days)}`, {}, 'Piyasa yetenek analizi alınamadı'),
     updateStatus: (id, status) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
     }, 'Durum güncellenemedi'),
+    updateTracking: (id, payload) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/tracking`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    }, 'Takip bilgileri kaydedilemedi'),
     deleteJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'İlan silinemedi'),
     clearAll: () => requestJSON('/api/jobs', { method: 'DELETE', headers: { 'X-Confirm': 'true' } }, 'Tüm ilanlar temizlenemedi'),
     tailorJob: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/tailor${force ? '?refresh=true' : ''}`, {
@@ -118,6 +129,12 @@ const API = {
 let isLoadingJobs = false
 
 document.addEventListener('DOMContentLoaded', () => {
+    const outreachNoteEl = document.getElementById('outreach-linkedin-note')
+    if (outreachNoteEl) {
+        outreachNoteEl.addEventListener('input', (e) => {
+            updateOutreachNoteCounter(e.target.value)
+        })
+    }
     load(true)
     // Auto refresh stats every 30 seconds (skip when tab hidden, busy, or dragging)
     setInterval(() => {
@@ -192,9 +209,17 @@ function updateStatsNavbar() {
 }
 
 // ── Category Tab Counts ───────────────────────────────────────────
+function passesRelevantFilter(j) {
+    if (STATE.viewMode === 'kanban' && j.status && j.status !== 'new') return true
+    if (j.status && j.status !== 'new' && j.status !== 'skipped') return true
+    if ((STATE.action || '').toLowerCase() === 'skip' && (j.ai_action || '').toLowerCase() === 'skip') return true
+    if ((STATE.status || '').toLowerCase() === 'skipped' && (j.status || '').toLowerCase() === 'skipped') return true
+    return (j.match_score || 0) >= 5.0 && (j.ai_action || '').toLowerCase() !== 'skip'
+}
+
 function updateCategoryCounts() {
     const all = STATE.onlyRelevant
-        ? STATE.rawJobs.filter(j => (j.match_score || 0) >= 5.0 && (j.ai_action || '').toLowerCase() !== 'skip')
+        ? STATE.rawJobs.filter(passesRelevantFilter)
         : STATE.rawJobs
     const count = {
         all: all.length,
@@ -300,12 +325,9 @@ function toggleOnlyRelevant() {
 function applyFilters(resetPage = true) {
     let list = [...STATE.rawJobs]
 
-    // 0. Only Relevant Filter (Hide noise: < 5.0 or action == skip, but preserve user-triaged Kanban cards)
+    // 0. Only Relevant Filter (Hide noise: < 5.0 or action == skip, preserve user-triaged & explicit skip/skipped filters)
     if (STATE.onlyRelevant) {
-        list = list.filter(j => {
-            if (STATE.viewMode === 'kanban' && j.status && j.status !== 'new') return true
-            return (j.match_score || 0) >= 5.0 && (j.ai_action || '').toLowerCase() !== 'skip'
-        })
+        list = list.filter(passesRelevantFilter)
     }
 
     // 1. Category Filter
@@ -327,7 +349,7 @@ function applyFilters(resetPage = true) {
         list = list.filter(isAtsJob)
     }
 
-    // 2. Search Filter (title, company, location, source, skills, description)
+    // 2. Search Filter (title, company, location, source, skills, missing skills, description)
     if (STATE.search.trim()) {
         const q = STATE.search.toLowerCase().trim()
         list = list.filter(j => 
@@ -336,6 +358,7 @@ function applyFilters(resetPage = true) {
             (j.location || '').toLowerCase().includes(q) ||
             (j.source || '').toLowerCase().includes(q) ||
             (j.skill_overlap || []).some(s => s.toLowerCase().includes(q)) ||
+            (j.missing_skills || []).some(s => s.toLowerCase().includes(q)) ||
             (j.description || '').toLowerCase().includes(q)
         )
     }
@@ -360,14 +383,41 @@ function applyFilters(resetPage = true) {
         list = list.filter(j => (j.status || '').toLowerCase() === STATE.status.toLowerCase())
     }
 
+    // 4b. Age / Freshness Filter
+    const maxAgeHours = Number(STATE.maxAgeHours) || 0
+    if (maxAgeHours > 0) {
+        const cutoffMs = Date.now() - (maxAgeHours * 3600000)
+        list = list.filter(j => {
+            const d = getEffectiveDate(j)
+            return d !== null && d.getTime() >= cutoffMs
+        })
+    }
+
     // 5. Sorting
     if (STATE.sort === 'score') {
-        list.sort((a, b) => (b.match_score || 0) - (a.match_score || 0))
+        list.sort((a, b) => {
+            const diff = (b.match_score || 0) - (a.match_score || 0)
+            if (diff !== 0) return diff
+            return (getEffectiveDate(b)?.getTime() || 0) - (getEffectiveDate(a)?.getTime() || 0)
+        })
+    } else if (STATE.sort === 'fresh_score') {
+        const nowMs = Date.now()
+        list.sort((a, b) => {
+            const scoreA = (a.match_score || 0) + getFreshnessBoost(a, nowMs)
+            const scoreB = (b.match_score || 0) + getFreshnessBoost(b, nowMs)
+            if (scoreB !== scoreA) return scoreB - scoreA
+            return (getEffectiveDate(b)?.getTime() || 0) - (getEffectiveDate(a)?.getTime() || 0)
+        })
     } else if (STATE.sort === 'date') {
-        list.sort((a, b) => new Date(b.scraped_at) - new Date(a.scraped_at))
+        list.sort((a, b) => {
+            const timeDiff = (getEffectiveDate(b)?.getTime() || 0) - (getEffectiveDate(a)?.getTime() || 0)
+            if (timeDiff !== 0) return timeDiff
+            return (b.match_score || 0) - (a.match_score || 0)
+        })
     }
 
     STATE.filteredJobs = list
+    updateFilterIndicator()
     const maxPage = Math.max(1, Math.ceil(list.length / STATE.limit))
     if (resetPage || STATE.page > maxPage) {
         STATE.page = 1
@@ -388,6 +438,7 @@ function setViewMode(mode) {
     const pagination = document.getElementById('pagination')
 
     STATE.viewMode = mode
+    updateCategoryCounts()
     if (mode === 'kanban') {
         btnKanban.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
         btnFeed.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-dark-text hover:text-white transition"
@@ -449,6 +500,8 @@ function renderJobCard(j) {
     const missingTags = (j.missing_skills || []).slice(0, 2)
     const redFlags = (j.red_flags || []).slice(0, 1)
     const statusBadge = getStatusBadge(j.status)
+    const freshnessBadge = formatFreshnessBadge(j)
+    const trackingBadges = renderTrackingBadges(j, false)
 
     return `
     <div id="card-${safeId}" class="job-card bg-dark-surface border border-dark-border rounded-xl p-4 flex flex-col justify-between gap-3 relative">
@@ -457,7 +510,9 @@ function renderJobCard(j) {
                 <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
                     <span class="px-2 py-0.5 rounded text-[10px] font-medium bg-dark-card text-dark-textMuted border border-dark-border">${escapeHtml(locInfo)}</span>
+                    ${freshnessBadge}
                     ${statusBadge}
+                    ${trackingBadges}
                 </div>
                 <div class="flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono font-bold text-xs ${scoreColor}">
                     <span>⚡</span>
@@ -612,10 +667,19 @@ function openDetailModal(id) {
     document.getElementById('modal-title').textContent = j.title
     document.getElementById('modal-company').textContent = j.company
     document.getElementById('modal-location').textContent = formatLocationBadge(j.location)
-    document.getElementById('modal-posted').textContent = j.posted_at ? new Date(j.posted_at).toLocaleDateString('tr-TR') : 'Tarih belirtilmedi'
+    document.getElementById('modal-posted').textContent = formatModalPostedText(j)
 
     const modalSel = document.getElementById('modal-status-select')
     if (modalSel) modalSel.value = j.status || 'new'
+
+    const savedBadge = document.getElementById('modal-tracking-saved-badge')
+    if (savedBadge) savedBadge.classList.add('hidden')
+    const saveBtn = document.getElementById('modal-save-tracking-btn')
+    if (saveBtn) {
+        saveBtn.disabled = false
+        saveBtn.innerHTML = '<span>💾</span><span>Takibi Kaydet</span>'
+    }
+    syncModalTrackingFields(j)
 
     const scoreEl = document.getElementById('modal-score')
     scoreEl.className = `text-center px-3 py-1.5 rounded-xl border font-mono font-bold text-base ${scoreColor}`
@@ -694,6 +758,7 @@ function openDetailModal(id) {
     tailorReqSeq++
     interviewReqSeq++
     outreachReqSeq++
+    trackingReqSeq++
 
     currentTailorData = null
     currentInterviewData = null
@@ -774,15 +839,8 @@ function resetTailorAndInterviewDOM() {
         'outreach-linkedin-dm', 'outreach-email-subject', 'outreach-email-body',
         'outreach-follow-up'
     ]
-    idsToClearText.forEach(id => {
-        const el = document.getElementById(id)
-        if (el) el.textContent = ''
-    })
-    const noteCounter = document.getElementById('outreach-note-counter')
-    if (noteCounter) {
-        noteCounter.textContent = '0 / 300'
-        noteCounter.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
-    }
+    idsToClearText.forEach(id => setFieldText(id, ''))
+    updateOutreachNoteCounter('')
     const idsToClearHtml = [
         'tailor-cv-experience', 'tailor-cv-projects',
         'tailor-keywords-list', 'tailor-skills-list',
@@ -799,6 +857,7 @@ function closeDetailModal() {
     document.body.style.overflow = 'auto'
     modalSessionId++
     activeLoadingReqId = 0
+    trackingReqSeq++
     STATE.selectedJob = null
     currentTailorData = null
     currentInterviewData = null
@@ -816,6 +875,9 @@ let activeLoadingReqId = 0
 let tailorReqSeq = 0
 let interviewReqSeq = 0
 let outreachReqSeq = 0
+let trackingReqSeq = 0
+let trackingSavedTimer = null
+let marketSkillsReqSeq = 0
 
 function isActiveModalJob(jobId, sessionId) {
     return Boolean(STATE.selectedJob && STATE.selectedJob.id === jobId && sessionId === modalSessionId)
@@ -911,6 +973,7 @@ async function generateTailoredAssets(force = false, targetTab = 'letter') {
         if (rawItem) rawItem.has_tailored = true
         const filtItem = STATE.filteredJobs.find(x => x.id === jobId)
         if (filtItem) filtItem.has_tailored = true
+        refreshJobCardInView(jobId)
 
         renderTailoredData(data)
         const tabToOpen = (targetTab && targetTab !== 'interview' && targetTab !== 'outreach') ? targetTab : 'letter'
@@ -987,6 +1050,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         if (rawItem) rawItem.has_interview_prep = true
         const filtItem = STATE.filteredJobs.find(x => x.id === jobId)
         if (filtItem) filtItem.has_interview_prep = true
+        refreshJobCardInView(jobId)
 
         renderInterviewPrepData(data)
         if (switchAfter && myLoadingId === activeLoadingReqId) {
@@ -1035,6 +1099,7 @@ async function generateColdOutreach(force = false, switchAfter = true) {
     const contentOutreach = document.getElementById('tailor-content-outreach')
     const outreachBtn = document.getElementById('modal-outreach-btn')
     const outreachBtnText = document.getElementById('modal-outreach-btn-text')
+    const wasAlreadyGenerated = Boolean(STATE.selectedJob.has_cold_outreach)
 
     try {
         container.classList.remove('hidden')
@@ -1057,11 +1122,25 @@ async function generateColdOutreach(force = false, switchAfter = true) {
         if (!isActiveModalJob(jobId, sessionId) || reqSeq !== outreachReqSeq) return
         currentOutreachData = data
 
-        STATE.selectedJob.has_cold_outreach = true
-        const rawItem = STATE.rawJobs.find(x => x.id === jobId)
-        if (rawItem) rawItem.has_cold_outreach = true
-        const filtItem = STATE.filteredJobs.find(x => x.id === jobId)
-        if (filtItem) filtItem.has_cold_outreach = true
+        const shouldPromoteDrafted = !wasAlreadyGenerated || force || !(data && data.cached)
+        const syncOutreachTarget = (target) => {
+            if (!target) return
+            target.has_cold_outreach = true
+            if (data && data.outreach_status) {
+                target.outreach_status = data.outreach_status
+            } else if (shouldPromoteDrafted && (!target.outreach_status || target.outreach_status === 'none')) {
+                target.outreach_status = 'drafted'
+            }
+        }
+        syncOutreachTarget(STATE.selectedJob)
+        syncOutreachTarget(STATE.rawJobs.find(x => x.id === jobId))
+        syncOutreachTarget(STATE.filteredJobs.find(x => x.id === jobId))
+
+        const outreachSel = document.getElementById('modal-outreach-status')
+        if (outreachSel && STATE.selectedJob.outreach_status && (!outreachSel.value || outreachSel.value === 'none')) {
+            outreachSel.value = STATE.selectedJob.outreach_status
+        }
+        refreshJobCardInView(jobId)
 
         renderOutreachData(data)
         if (switchAfter && myLoadingId === activeLoadingReqId) {
@@ -1117,8 +1196,8 @@ function renderTailoredData(data) {
         }
     }
 
-    document.getElementById('tailor-letter-text').textContent = data.cover_letter || 'Ön yazı oluşturulamadı.'
-    document.getElementById('tailor-cv-summary').textContent = data.tailored_summary || 'Özet oluşturulamadı.'
+    setFieldText('tailor-letter-text', data.cover_letter || 'Ön yazı oluşturulamadı.')
+    setFieldText('tailor-cv-summary', data.tailored_summary || 'Özet oluşturulamadı.')
 
     const expEl = document.getElementById('tailor-cv-experience')
     expEl.innerHTML = (data.tailored_experience_bullets || []).map(b => `
@@ -1204,31 +1283,13 @@ function renderOutreachData(data) {
     if (hookEl) hookEl.textContent = data.key_hook || 'Belirtilmedi.'
 
     const noteText = data.linkedin_note || ''
-    const noteEl = document.getElementById('outreach-linkedin-note')
-    if (noteEl) noteEl.textContent = noteText || 'Oluşturulamadı.'
+    setFieldText('outreach-linkedin-note', noteText)
+    updateOutreachNoteCounter(noteText)
 
-    const counterEl = document.getElementById('outreach-note-counter')
-    if (counterEl) {
-        const len = noteText.length
-        counterEl.textContent = `${len} / 300`
-        if (len > 300) {
-            counterEl.className = 'px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] text-rose-300'
-        } else {
-            counterEl.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
-        }
-    }
-
-    const dmEl = document.getElementById('outreach-linkedin-dm')
-    if (dmEl) dmEl.textContent = data.linkedin_dm || 'Oluşturulamadı.'
-
-    const subjEl = document.getElementById('outreach-email-subject')
-    if (subjEl) subjEl.textContent = data.cold_email_subject || ''
-
-    const bodyEl = document.getElementById('outreach-email-body')
-    if (bodyEl) bodyEl.textContent = data.cold_email_body || 'Oluşturulamadı.'
-
-    const followUpEl = document.getElementById('outreach-follow-up')
-    if (followUpEl) followUpEl.textContent = data.follow_up_message || 'Oluşturulamadı.'
+    setFieldText('outreach-linkedin-dm', data.linkedin_dm || '')
+    setFieldText('outreach-email-subject', data.cold_email_subject || '')
+    setFieldText('outreach-email-body', data.cold_email_body || '')
+    setFieldText('outreach-follow-up', data.follow_up_message || '')
 }
 
 function switchTailorTab(tab) {
@@ -1315,17 +1376,30 @@ async function copyActiveTailorTab() {
                      `2 DAVRANIŞSAL (STAR) SORU REHBERİ:\n${starText}\n\n` +
                      `MÜLAKATÇIYA SORULACAK SORULAR:\n${revText}`
     } else if (activeTailorTab === 'outreach') {
-        if (!currentOutreachData) return
-        textToCopy = `TARGET PERSONA:\n${currentOutreachData.target_persona || ''}\n\n` +
-                     `KEY HOOK:\n${currentOutreachData.key_hook || ''}\n\n` +
-                     `LINKEDIN CONNECTION NOTE:\n${currentOutreachData.linkedin_note || ''}\n\n` +
-                     `LINKEDIN DM:\n${currentOutreachData.linkedin_dm || ''}\n\n` +
-                     `COLD EMAIL:\nSubject: ${currentOutreachData.cold_email_subject || ''}\n\n${currentOutreachData.cold_email_body || ''}\n\n` +
-                     `FOLLOW-UP MESSAGE:\n${currentOutreachData.follow_up_message || ''}`
+        const persona = getFieldText('outreach-target-persona') || (currentOutreachData && currentOutreachData.target_persona) || ''
+        const hook = getFieldText('outreach-key-hook') || (currentOutreachData && currentOutreachData.key_hook) || ''
+        const noteEl = document.getElementById('outreach-linkedin-note')
+        const dmEl = document.getElementById('outreach-linkedin-dm')
+        const bodyEl = document.getElementById('outreach-email-body')
+        const fuEl = document.getElementById('outreach-follow-up')
+        const noteVal = noteEl ? noteEl.value : ((currentOutreachData && currentOutreachData.linkedin_note) || '')
+        const dmVal = dmEl ? dmEl.value : ((currentOutreachData && currentOutreachData.linkedin_dm) || '')
+        const subjVal = getFieldText('outreach-email-subject') || (currentOutreachData && currentOutreachData.cold_email_subject) || ''
+        const bodyVal = bodyEl ? bodyEl.value : ((currentOutreachData && currentOutreachData.cold_email_body) || '')
+        const fuVal = fuEl ? fuEl.value : ((currentOutreachData && currentOutreachData.follow_up_message) || '')
+        if (!currentOutreachData && !noteVal && !dmVal && !bodyVal && !fuVal) return
+
+        textToCopy = `TARGET PERSONA:\n${persona}\n\n` +
+                     `KEY HOOK:\n${hook}\n\n` +
+                     `LINKEDIN CONNECTION NOTE:\n${noteVal}\n\n` +
+                     `LINKEDIN DM:\n${dmVal}\n\n` +
+                     `COLD EMAIL:\nSubject: ${subjVal}\n\n${bodyVal}\n\n` +
+                     `FOLLOW-UP MESSAGE:\n${fuVal}`
     } else {
         if (!currentTailorData) return
         if (activeTailorTab === 'letter') {
-            textToCopy = currentTailorData.cover_letter || ''
+            const letterEl = document.getElementById('tailor-letter-text')
+            textToCopy = letterEl ? letterEl.value : (currentTailorData.cover_letter || '')
         } else if (activeTailorTab === 'cv') {
             textToCopy = `TARGETED PROFESSIONAL SUMMARY:\n${currentTailorData.tailored_summary || ''}\n\n` +
                          `EXPERIENCE BULLETS:\n${(currentTailorData.tailored_experience_bullets || []).map(b => '• ' + b).join('\n')}\n\n` +
@@ -1363,21 +1437,24 @@ async function copyActiveTailorTab() {
 }
 
 async function copyOutreachField(field, btnEl) {
-    if (!currentOutreachData) return
     let text = ''
     if (field === 'note') {
-        text = currentOutreachData.linkedin_note || ''
+        const el = document.getElementById('outreach-linkedin-note')
+        text = el ? el.value : ((currentOutreachData && currentOutreachData.linkedin_note) || '')
     } else if (field === 'dm') {
-        text = currentOutreachData.linkedin_dm || ''
+        const el = document.getElementById('outreach-linkedin-dm')
+        text = el ? el.value : ((currentOutreachData && currentOutreachData.linkedin_dm) || '')
     } else if (field === 'email') {
-        const subj = currentOutreachData.cold_email_subject || ''
-        const body = currentOutreachData.cold_email_body || ''
-        text = subj ? `Subject: ${subj}\n\n${body}` : body
+        const subj = getFieldText('outreach-email-subject') || (currentOutreachData && currentOutreachData.cold_email_subject) || ''
+        const bodyEl = document.getElementById('outreach-email-body')
+        const body = bodyEl ? bodyEl.value : ((currentOutreachData && currentOutreachData.cold_email_body) || '')
+        text = subj && body ? `Subject: ${subj}\n\n${body}` : (body || subj)
     } else if (field === 'followup') {
-        text = currentOutreachData.follow_up_message || ''
+        const el = document.getElementById('outreach-follow-up')
+        text = el ? el.value : ((currentOutreachData && currentOutreachData.follow_up_message) || '')
     }
 
-    if (!text) {
+    if (!text.trim()) {
         toast('Kopyalanacak içerik bulunamadı', 'error')
         return
     }
@@ -1520,6 +1597,8 @@ function renderKanbanCard(j) {
     const locInfo = formatLocationBadge(j.location)
     const overlapTags = (j.skill_overlap || []).slice(0, 3)
     const safeId = safeJsId(j.id)
+    const freshnessBadge = formatFreshnessBadge(j)
+    const trackingBadges = renderTrackingBadges(j, true)
 
     return `
     <div id="kanban-card-${safeId}"
@@ -1529,8 +1608,11 @@ function renderKanbanCard(j) {
          ondragend="onKanbanDragEnd(event)">
         
         <div class="flex items-center justify-between gap-1.5">
-            <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
-            <div class="flex items-center gap-1 px-2 py-0.5 rounded border font-mono font-bold text-[11px] ${scoreColor}">
+            <div class="flex items-center gap-1 flex-wrap min-w-0">
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
+                ${freshnessBadge}
+            </div>
+            <div class="flex items-center gap-1 px-2 py-0.5 rounded border font-mono font-bold text-[11px] flex-shrink-0 ${scoreColor}">
                 <span>⚡</span>
                 <span>${score.toFixed(1)}</span>
             </div>
@@ -1542,6 +1624,11 @@ function renderKanbanCard(j) {
         </div>
 
         <div class="text-[10px] text-dark-textMuted truncate">${escapeHtml(locInfo)}</div>
+
+        ${trackingBadges ? `
+        <div class="flex flex-wrap gap-1 pt-0.5">
+            ${trackingBadges}
+        </div>` : ''}
 
         ${overlapTags.length > 0 ? `
         <div class="flex flex-wrap gap-1 pt-0.5">
@@ -1672,7 +1759,16 @@ async function updateJobStatus(id, newStatus) {
 
         updateStatsNavbar()
 
-        await API.updateStatus(id, newStatus)
+        await API.updateStatus(id, newStatus).then(res => {
+            if (res && res.applied_at && targetRaw) {
+                targetRaw.applied_at = res.applied_at
+                if (targetFiltered) targetFiltered.applied_at = res.applied_at
+                if (STATE.selectedJob && STATE.selectedJob.id === id) {
+                    STATE.selectedJob.applied_at = res.applied_at
+                    syncModalAppliedAt(STATE.selectedJob)
+                }
+            }
+        })
         const label = STATUS_LABELS[newStatus] || newStatus
         toast(`Durum güncellendi: ${label}`, 'success')
 
@@ -1685,6 +1781,7 @@ async function updateJobStatus(id, newStatus) {
                     .then(() => {
                         if (targetRaw) targetRaw.has_interview_prep = true
                         if (targetFiltered) targetFiltered.has_interview_prep = true
+                        refreshJobCardInView(id)
                         toast('🎤 Mülakat Hazırlık Kiti hazır! İlan detayından inceleyebilirsiniz.', 'success')
                     })
                     .catch(e => console.error('Auto interview prep error:', e))
@@ -1727,6 +1824,9 @@ function handleSearch(val) {
     searchTimer = setTimeout(() => {
         STATE.search = val
         applyFilters()
+        if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
+            renderMarketSkillsPanel(STATE.marketSkillsCache[STATE.marketSkillsDays])
+        }
     }, 200)
 }
 
@@ -1760,11 +1860,18 @@ function setKanbanMinScore(val) {
 
 function setAction(val) {
     STATE.action = val
+    updateCategoryCounts()
     applyFilters()
 }
 
 function setStatus(val) {
     STATE.status = val
+    updateCategoryCounts()
+    applyFilters()
+}
+
+function setMaxAge(val) {
+    STATE.maxAgeHours = val ? String(val) : ''
     applyFilters()
 }
 
@@ -1780,6 +1887,7 @@ function resetFilters() {
     STATE.kanbanMinScore = 0
     STATE.action = ''
     STATE.status = ''
+    STATE.maxAgeHours = ''
     document.getElementById('search-input').value = ''
     const kSearch = document.getElementById('kanban-search-input')
     if (kSearch) kSearch.value = ''
@@ -1787,8 +1895,14 @@ function resetFilters() {
     if (kScore) kScore.value = '0'
     document.getElementById('action-filter').value = ''
     document.getElementById('status-filter').value = ''
+    const ageFilter = document.getElementById('age-filter')
+    if (ageFilter) ageFilter.value = ''
     setKanbanCity('')
+    updateCategoryCounts()
     setCategory('all')
+    if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
+        renderMarketSkillsPanel(STATE.marketSkillsCache[STATE.marketSkillsDays])
+    }
 }
 
 // ── Pagination Render ─────────────────────────────────────────────
@@ -1916,4 +2030,562 @@ function safeRawUrl(raw) {
 
 function safeUrl(raw) {
     return escapeHtml(safeRawUrl(raw))
+}
+
+const esc = escapeHtml
+
+// ── Phase 1: Piyasa Yetenek Açığı (Skill-Gap) Paneli ──────────────
+function toggleMarketSkillsPanel() {
+    STATE.marketSkillsOpen = !STATE.marketSkillsOpen
+    const panel = document.getElementById('market-skills-panel')
+    const btn = document.getElementById('market-skills-toggle-btn')
+    if (!panel) return
+
+    if (STATE.marketSkillsOpen) {
+        panel.classList.remove('hidden')
+        if (btn) {
+            btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition whitespace-nowrap shadow-sm'
+        }
+        loadMarketSkills(STATE.marketSkillsDays, false)
+    } else {
+        panel.classList.add('hidden')
+        if (btn) {
+            btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-dark-card hover:border-cyan-500/40 text-dark-text hover:text-cyan-300 border border-dark-border transition whitespace-nowrap'
+        }
+    }
+}
+
+function setMarketSkillsDays(days) {
+    const numDays = Number(days) || 30
+    STATE.marketSkillsDays = numDays
+    document.querySelectorAll('.ms-period-btn').forEach(btn => {
+        const btnDays = Number(btn.getAttribute('data-days'))
+        if (btnDays === numDays) {
+            btn.className = 'ms-period-btn px-2.5 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition'
+        } else {
+            btn.className = 'ms-period-btn px-2.5 py-1 rounded-md font-medium text-dark-text hover:text-white transition'
+        }
+    })
+    loadMarketSkills(numDays, false)
+}
+
+function refreshMarketSkills() {
+    loadMarketSkills(STATE.marketSkillsDays, true)
+}
+
+async function loadMarketSkills(days = 30, force = false) {
+    const bodyEl = document.getElementById('market-skills-body')
+    const metaEl = document.getElementById('market-skills-meta')
+    if (!bodyEl) return
+
+    if (!force && STATE.marketSkillsCache[days]) {
+        marketSkillsReqSeq++
+        STATE.marketSkillsLoading = false
+        renderMarketSkillsPanel(STATE.marketSkillsCache[days])
+        return
+    }
+
+    const reqSeq = ++marketSkillsReqSeq
+    STATE.marketSkillsLoading = true
+    if (metaEl) metaEl.textContent = 'Analiz ediliyor...'
+    bodyEl.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 animate-pulse">
+            ${Array(3).fill('<div class="h-44 rounded-xl bg-dark-card/70 border border-dark-border p-3 space-y-2"><div class="h-4 bg-slate-800 rounded w-1/2"></div><div class="h-3 bg-slate-800/70 rounded w-full"></div><div class="h-3 bg-slate-800/70 rounded w-5/6"></div><div class="h-3 bg-slate-800/70 rounded w-2/3"></div></div>').join('')}
+        </div>
+    `
+
+    try {
+        const data = await API.getMarketSkills(days)
+        if (reqSeq !== marketSkillsReqSeq || STATE.marketSkillsDays !== days) return
+        STATE.marketSkillsCache[days] = data
+        renderMarketSkillsPanel(data)
+    } catch (err) {
+        if (reqSeq !== marketSkillsReqSeq || STATE.marketSkillsDays !== days) return
+        if (metaEl) metaEl.textContent = ''
+        bodyEl.innerHTML = `
+            <div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-300">
+                <div class="flex items-center gap-2">
+                    <span>⚠️</span>
+                    <span>Piyasa yetenek analizi yüklenemedi: ${escapeHtml(err.message)}</span>
+                </div>
+                <button type="button" onclick="loadMarketSkills(${days}, true)" class="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 font-semibold transition">
+                    🔄 Yeniden Dene
+                </button>
+            </div>
+        `
+    } finally {
+        if (reqSeq === marketSkillsReqSeq) {
+            STATE.marketSkillsLoading = false
+        }
+    }
+}
+
+function toPercent(freq) {
+    const val = Math.round((Number(freq) || 0) * 100)
+    return Math.max(0, Math.min(100, val))
+}
+
+function renderMarketSkillsPanel(data) {
+    const bodyEl = document.getElementById('market-skills-body')
+    const metaEl = document.getElementById('market-skills-meta')
+    if (!bodyEl) return
+
+    const totalJobs = Number(data && data.total_jobs) || 0
+    const applyJobs = Number(data && data.apply_jobs) || 0
+    const watchJobs = Number(data && data.watch_jobs) || 0
+    const periodDays = Number(data && data.period_days) || STATE.marketSkillsDays
+
+    if (metaEl) {
+        metaEl.textContent = `Son ${periodDays} gün · ${totalJobs} ilan · 🔥 ${applyJobs} Apply · 👀 ${watchJobs} Watch`
+    }
+
+    const topSkills = Array.isArray(data && data.top_market_skills) ? data.top_market_skills.slice(0, 8) : []
+    const gapSkills = Array.isArray(data && data.gap_skills) ? data.gap_skills.slice(0, 12) : []
+    const matchSkills = Array.isArray(data && data.matching_skills) ? data.matching_skills.slice(0, 12) : []
+    const topCompanies = Array.isArray(data && data.top_companies) ? data.top_companies.slice(0, 6) : []
+
+    if (totalJobs === 0 || (topSkills.length === 0 && gapSkills.length === 0 && matchSkills.length === 0)) {
+        bodyEl.innerHTML = `
+            <div class="py-8 text-center rounded-xl bg-dark-card/50 border border-dashed border-dark-border text-xs text-dark-textMuted space-y-1">
+                <div class="text-2xl">📭</div>
+                <div class="font-semibold text-dark-textHeading">Son ${periodDays} günde yeterli veri bulunamadı</div>
+                <p>Yeni ilanlar tarandığında piyasa yetenek açığı analizi burada görünecektir.</p>
+            </div>
+        `
+        return
+    }
+
+    const activeSearchLower = (STATE.search || '').trim().toLowerCase()
+
+    const topHtml = topSkills.length > 0
+        ? topSkills.map(item => {
+            const pct = toPercent(item.frequency)
+            const count = Number(item.count) || 0
+            return `
+            <div class="space-y-1">
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="font-semibold text-slate-200 truncate">${escapeHtml(item.skill)}</span>
+                    <span class="font-mono text-[10px] text-cyan-300 whitespace-nowrap">${count} · %${pct}</span>
+                </div>
+                <div class="h-1.5 rounded-full bg-dark-surface overflow-hidden border border-white/5">
+                    <div class="h-full rounded-full bg-gradient-to-r from-cyan-500 to-indigo-500" style="width: ${pct}%"></div>
+                </div>
+            </div>`
+        }).join('')
+        : '<div class="text-[11px] text-dark-textMuted italic">Veri yok</div>'
+
+    const gapHtml = gapSkills.length > 0
+        ? `<div class="flex flex-wrap gap-1.5">${gapSkills.map(item => {
+            const pct = toPercent(item.frequency)
+            const count = Number(item.count) || 0
+            const skillName = item.skill || ''
+            const isSelected = activeSearchLower && activeSearchLower === skillName.toLowerCase()
+            const cls = isSelected
+                ? 'bg-rose-500/25 text-rose-200 border-rose-400 ring-1 ring-rose-400/70'
+                : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30 hover:border-amber-400/60'
+            return `
+            <button type="button" data-skill="${escapeHtml(skillName)}" onclick="filterJobsBySkill(this.dataset.skill)" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${cls}" title="Bu beceriyi aramada filtrele">
+                <span>🔍</span>
+                <span>${escapeHtml(skillName)}</span>
+                <span class="font-mono text-[10px] opacity-80">${count} (%${pct})</span>
+            </button>`
+        }).join('')}</div>`
+        : '<div class="text-[11px] text-emerald-400/90 italic">Belirgin bir yetenek açığı tespit edilmedi 🎉</div>'
+
+    const matchHtml = matchSkills.length > 0
+        ? `<div class="flex flex-wrap gap-1.5">${matchSkills.map(item => {
+            const pct = toPercent(item.frequency)
+            const count = Number(item.count) || 0
+            return `
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                <span>✓</span>
+                <span>${escapeHtml(item.skill)}</span>
+                <span class="font-mono text-[10px] opacity-80">${count} (%${pct})</span>
+            </span>`
+        }).join('')}</div>`
+        : '<div class="text-[11px] text-dark-textMuted italic">Eşleşen beceri kaydı bulunamadı</div>'
+
+    const companiesHtml = topCompanies.length > 0
+        ? `
+        <div class="pt-2 border-t border-dark-border/70 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span class="text-dark-textMuted font-medium mr-1">🏢 Öne Çıkan Şirketler:</span>
+            ${topCompanies.map(c => {
+                const name = c.company || ''
+                const avg = Number(c.avg_score || 0).toFixed(1)
+                const cnt = Number(c.job_count) || 0
+                return `<button type="button" data-skill="${escapeHtml(name)}" onclick="filterJobsBySkill(this.dataset.skill)" class="px-2 py-0.5 rounded-md bg-dark-card hover:border-cyan-500/40 border border-dark-border text-slate-200 hover:text-cyan-300 transition font-medium" title="Bu şirketin ilanlarını filtrele">${escapeHtml(name)} <span class="font-mono text-[10px] text-cyan-400">(${cnt} · ⚡${avg})</span></button>`
+            }).join('')}
+        </div>`
+        : ''
+
+    bodyEl.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div class="p-3.5 rounded-xl bg-dark-card/80 border border-dark-border space-y-2.5">
+                <div class="font-bold text-xs text-cyan-300 flex items-center justify-between">
+                    <span>🔥 Piyasada En Çok İstenen</span>
+                    <span class="text-[10px] font-mono text-dark-textMuted">İlk ${topSkills.length}</span>
+                </div>
+                <div class="space-y-2">${topHtml}</div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-dark-card/80 border border-amber-500/25 space-y-2.5">
+                <div class="font-bold text-xs text-amber-300 flex items-center justify-between">
+                    <span>⚡ CV'nde Eksik / Güçlendirilecek</span>
+                    <span class="text-[10px] font-normal text-dark-textMuted">Tıkla &amp; Filtrele</span>
+                </div>
+                <div>${gapHtml}</div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-dark-card/80 border border-emerald-500/25 space-y-2.5">
+                <div class="font-bold text-xs text-emerald-300 flex items-center justify-between">
+                    <span>✓ Güçlü Eşleşmelerin</span>
+                    <span class="text-[10px] font-mono text-dark-textMuted">${matchSkills.length} beceri</span>
+                </div>
+                <div>${matchHtml}</div>
+            </div>
+        </div>
+        ${companiesHtml}
+    `
+}
+
+function filterJobsBySkill(skill) {
+    const normalized = (skill || '').trim()
+    if (!normalized) return
+
+    const current = (STATE.search || '').trim()
+    const next = current.toLowerCase() === normalized.toLowerCase() ? '' : normalized
+
+    clearTimeout(searchTimer)
+    STATE.search = next
+    const topInput = document.getElementById('search-input')
+    const kanbanInput = document.getElementById('kanban-search-input')
+    if (topInput) topInput.value = next
+    if (kanbanInput) kanbanInput.value = next
+
+    applyFilters(true)
+    if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
+        renderMarketSkillsPanel(STATE.marketSkillsCache[STATE.marketSkillsDays])
+    }
+    if (next) {
+        toast(`Arama filtrelendi: "${next}"`, 'info')
+    } else {
+        toast('Arama filtresi temizlendi', 'info')
+    }
+}
+
+// ── Phase 2: Canlı Tazelik (Live Freshness) Yardımcıları ──────────
+function parseValidDate(raw) {
+    if (!raw) return null
+    const d = new Date(raw)
+    if (Number.isNaN(d.getTime())) return null
+    if (d.getUTCFullYear() <= 1970) return null
+    return d
+}
+
+function getEffectiveDate(job) {
+    if (!job) return null
+    return parseValidDate(job.effective_posted_at) ||
+           parseValidDate(job.posted_at) ||
+           parseValidDate(job.scraped_at)
+}
+
+function getFreshnessBoost(job, nowMs = Date.now()) {
+    const d = getEffectiveDate(job)
+    if (!d) return 0
+    const ageHours = Math.max(0, nowMs - d.getTime()) / 3600000
+    if (ageHours < 24) return 0.8
+    if (ageHours < 72) return 0.4
+    return 0
+}
+
+function formatRelativeAge(diffHours) {
+    if (diffHours < 1) return '<1s önce'
+    if (diffHours < 24) return `${Math.floor(diffHours)}s önce`
+    const days = Math.floor(diffHours / 24)
+    return `${days}g önce`
+}
+
+function formatFreshnessBadge(job) {
+    const d = getEffectiveDate(job)
+    if (!d) return ''
+    const diffHours = Math.max(0, Date.now() - d.getTime()) / 3600000
+    const dateStr = d.toLocaleDateString('tr-TR')
+    const hasPosted = Boolean(parseValidDate(job.posted_at))
+    const tooltip = hasPosted ? `İlan tarihi: ${dateStr}` : `Tarama tarihi (ilan tarihi yok): ${dateStr}`
+
+    let label = ''
+    let cls = ''
+    if (diffHours < 24) {
+        label = diffHours < 0.5 ? '⚡ Yeni' : (diffHours < 1 ? '⚡ <1s önce' : `⚡ ${Math.floor(diffHours)}s önce`)
+        cls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+    } else if (diffHours <= 72) {
+        const days = Math.max(1, Math.floor(diffHours / 24))
+        label = `🕒 ${days}g önce`
+        cls = 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+    } else {
+        const days = Math.floor(diffHours / 24)
+        label = `${days}g önce`
+        cls = 'bg-slate-700/30 text-slate-400 border-slate-600/40'
+    }
+
+    return `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium border ${cls}" title="${escapeHtml(tooltip)}">${escapeHtml(label)}</span>`
+}
+
+function formatModalPostedText(job) {
+    const effDate = getEffectiveDate(job)
+    if (!effDate) return 'Tarih belirtilmedi'
+    const diffHours = Math.max(0, Date.now() - effDate.getTime()) / 3600000
+    const rel = diffHours < 0.5 ? 'Yeni' : formatRelativeAge(diffHours)
+    const formatted = effDate.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+    const hasPosted = Boolean(parseValidDate(job.posted_at))
+    return hasPosted ? `${rel} · ${formatted}` : `${rel} · ${formatted} (tarama tarihi)`
+}
+
+function updateFilterIndicator() {
+    const el = document.getElementById('filter-indicator')
+    if (!el) return
+    const chips = []
+    if (STATE.search.trim()) {
+        chips.push(`<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">🔍 ${escapeHtml(STATE.search.trim())}</span>`)
+    }
+    if (STATE.maxAgeHours) {
+        const ageLabel = STATE.maxAgeHours === '24' ? 'Son 24 Saat' : (STATE.maxAgeHours === '72' ? 'Son 72 Saat' : `Son ${Math.round(Number(STATE.maxAgeHours) / 24)} Gün`)
+        chips.push(`<span class="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30">⏱️ ${escapeHtml(ageLabel)}</span>`)
+    }
+    if (STATE.action) {
+        chips.push(`<span class="px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300 border border-purple-500/30">🎯 ${escapeHtml(STATE.action)}</span>`)
+    }
+    if (STATE.status) {
+        chips.push(`<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">📌 ${escapeHtml(STATUS_LABELS[STATE.status] || STATE.status)}</span>`)
+    }
+
+    if (chips.length > 0) {
+        el.innerHTML = `${chips.join('')}<button type="button" onclick="resetFilters()" class="px-2 py-0.5 rounded-md bg-dark-card border border-dark-border text-dark-text hover:text-white transition">✕ Sıfırla</button>`
+    } else {
+        el.innerHTML = ''
+    }
+}
+
+// ── Phase 3: Güvenli Takip & Mini CRM Yardımcıları ─────────────────
+const OUTREACH_STATUS_META = {
+    none:        { label: 'Henüz Yok',    badge: '',                     cls: '' },
+    drafted:     { label: 'Taslak Hazır', badge: 'Outreach: Taslak',     cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' },
+    sent:        { label: 'Gönderildi',   badge: 'Outreach: Gönderildi', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+    followed_up: { label: 'Takip Edildi', badge: 'Outreach: Takip',      cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+    replied:     { label: 'Yanıt Geldi',  badge: 'Outreach: Yanıt',      cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' }
+}
+
+function extractDateYMD(raw) {
+    if (!raw) return ''
+    const s = String(raw).trim()
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
+    if (m) {
+        return parseInt(m[1], 10) > 1970 ? `${m[1]}-${m[2]}-${m[3]}` : ''
+    }
+    const d = parseValidDate(s)
+    if (!d) return ''
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function getTodayYMD() {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+function renderTrackingBadges(j, compact = false) {
+    const badges = []
+    const textCls = compact ? 'px-1.5 py-0.5 rounded text-[9px]' : 'px-1.5 py-0.5 rounded text-[10px]'
+
+    if (j.has_tailored) {
+        badges.push(`<span class="${textCls} font-semibold border bg-cyan-500/15 text-cyan-300 border-cyan-500/30" title="ATS CV & Ön Yazı kiti hazır">CV</span>`)
+    }
+
+    const rawOutreach = (j.outreach_status || 'none').toLowerCase()
+    const outreachKey = (rawOutreach !== 'none' && Object.prototype.hasOwnProperty.call(OUTREACH_STATUS_META, rawOutreach))
+        ? rawOutreach
+        : (j.has_cold_outreach ? 'drafted' : 'none')
+    if (outreachKey !== 'none' && OUTREACH_STATUS_META[outreachKey]) {
+        const om = OUTREACH_STATUS_META[outreachKey]
+        badges.push(`<span class="${textCls} font-semibold border ${om.cls}" title="Outreach durumu: ${escapeHtml(om.label)}">${escapeHtml(om.badge)}</span>`)
+    }
+
+    if (j.has_interview_prep) {
+        badges.push(`<span class="${textCls} font-semibold border bg-purple-500/15 text-purple-300 border-purple-500/30" title="Mülakat hazırlık kiti hazır">Prep</span>`)
+    }
+
+    const followYmd = extractDateYMD(j.follow_up_at)
+    if (followYmd) {
+        const todayYmd = getTodayYMD()
+        const [yr, mo, day] = followYmd.split('-')
+        if (followYmd < todayYmd) {
+            badges.push(`<span class="${textCls} font-semibold border bg-rose-500/15 text-rose-300 border-rose-500/30" title="Gecikmiş takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">⏰ Takip Günü</span>`)
+        } else if (followYmd === todayYmd) {
+            badges.push(`<span class="${textCls} font-semibold border bg-amber-500/15 text-amber-300 border-amber-500/30" title="Bugün takip günü: ${escapeHtml(`${day}.${mo}.${yr}`)}">⏰ Takip Günü</span>`)
+        } else {
+            badges.push(`<span class="${textCls} font-medium border bg-slate-700/30 text-slate-300 border-slate-600/40" title="Planlı takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">📅 ${escapeHtml(`${day}.${mo}`)}</span>`)
+        }
+    }
+
+    const noteText = (j.notes || '').trim()
+    if (noteText) {
+        const tip = noteText.length > 160 ? `${noteText.slice(0, 157)}...` : noteText
+        badges.push(`<span class="${textCls} font-medium border bg-amber-500/10 text-amber-200 border-amber-500/20" title="${escapeHtml(tip)}">📝</span>`)
+    }
+
+    return badges.join('')
+}
+
+function syncModalAppliedAt(j) {
+    const appliedEl = document.getElementById('modal-applied-at')
+    if (!appliedEl) return
+    const appliedDate = parseValidDate(j && j.applied_at)
+    if (appliedDate) {
+        appliedEl.textContent = `📨 Başvuru: ${appliedDate.toLocaleDateString('tr-TR')}`
+        appliedEl.classList.remove('hidden')
+    } else {
+        appliedEl.textContent = ''
+        appliedEl.classList.add('hidden')
+    }
+}
+
+function syncModalTrackingFields(j) {
+    const outreachEl = document.getElementById('modal-outreach-status')
+    if (outreachEl) outreachEl.value = j.outreach_status || 'none'
+
+    const followUpEl = document.getElementById('modal-followup-date')
+    if (followUpEl) followUpEl.value = extractDateYMD(j.follow_up_at)
+
+    const notesEl = document.getElementById('modal-notes-input')
+    if (notesEl) notesEl.value = j.notes || ''
+
+    syncModalAppliedAt(j)
+}
+
+function setFollowUpDaysAhead(days = 5) {
+    const input = document.getElementById('modal-followup-date')
+    if (!input) return
+    const d = new Date()
+    d.setDate(d.getDate() + days)
+    input.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function clearFollowUpDate() {
+    const input = document.getElementById('modal-followup-date')
+    if (input) input.value = ''
+}
+
+async function saveJobTracking() {
+    if (!STATE.selectedJob) return
+    const jobId = STATE.selectedJob.id
+    const sessionId = modalSessionId
+    const reqSeq = ++trackingReqSeq
+
+    const outreachEl = document.getElementById('modal-outreach-status')
+    const followUpEl = document.getElementById('modal-followup-date')
+    const notesEl = document.getElementById('modal-notes-input')
+    const saveBtn = document.getElementById('modal-save-tracking-btn')
+    const savedBadge = document.getElementById('modal-tracking-saved-badge')
+
+    const payload = {
+        outreach_status: outreachEl ? outreachEl.value : 'none',
+        follow_up_at: followUpEl ? (followUpEl.value || '') : '',
+        notes: notesEl ? notesEl.value : ''
+    }
+
+    if (saveBtn) {
+        saveBtn.disabled = true
+        saveBtn.innerHTML = '<span>⏳</span><span>Kaydediliyor...</span>'
+    }
+    if (savedBadge) savedBadge.classList.add('hidden')
+
+    try {
+        const updated = await API.updateTracking(jobId, payload)
+        const hasUpdated = Boolean(updated && updated.id)
+        const base = hasUpdated ? updated : { ...STATE.selectedJob, ...payload }
+        const merged = {
+            ...base,
+            follow_up_at: base.follow_up_at ?? null,
+            applied_at: base.applied_at ?? null,
+            notes: base.notes ?? '',
+            outreach_status: base.outreach_status || 'none'
+        }
+        if (merged.follow_up_at === '') merged.follow_up_at = null
+        if (merged.applied_at === '') merged.applied_at = null
+
+        const rawIdx = STATE.rawJobs.findIndex(x => x.id === jobId)
+        if (rawIdx !== -1) STATE.rawJobs[rawIdx] = { ...STATE.rawJobs[rawIdx], ...merged }
+        const filtIdx = STATE.filteredJobs.findIndex(x => x.id === jobId)
+        if (filtIdx !== -1) STATE.filteredJobs[filtIdx] = { ...STATE.filteredJobs[filtIdx], ...merged }
+
+        refreshJobCardInView(jobId)
+
+        if (isActiveModalJob(jobId, sessionId) && reqSeq === trackingReqSeq) {
+            STATE.selectedJob = { ...STATE.selectedJob, ...merged }
+            syncModalTrackingFields(STATE.selectedJob)
+            if (savedBadge) {
+                savedBadge.classList.remove('hidden')
+                if (trackingSavedTimer) clearTimeout(trackingSavedTimer)
+                trackingSavedTimer = setTimeout(() => {
+                    const b = document.getElementById('modal-tracking-saved-badge')
+                    if (b) b.classList.add('hidden')
+                }, 2500)
+            }
+        }
+
+        toast('Takip bilgileri kaydedildi', 'success')
+    } catch (err) {
+        console.error('Tracking update error:', err)
+        toast(`Takip kaydedilemedi: ${err.message}`, 'error')
+    } finally {
+        if (saveBtn && isActiveModalJob(jobId, sessionId) && reqSeq === trackingReqSeq) {
+            saveBtn.disabled = false
+            saveBtn.innerHTML = '<span>💾</span><span>Takibi Kaydet</span>'
+        }
+    }
+}
+
+function refreshJobCardInView(jobId) {
+    const safeId = safeJsId(jobId)
+    const job = STATE.rawJobs.find(x => x.id === jobId)
+    if (!job) return
+    const feedCard = document.getElementById(`card-${safeId}`)
+    if (feedCard) {
+        feedCard.outerHTML = renderJobCard(job)
+    }
+    const kanbanCard = document.getElementById(`kanban-card-${safeId}`)
+    if (kanbanCard) {
+        kanbanCard.outerHTML = renderKanbanCard(job)
+    }
+}
+
+function setFieldText(id, val) {
+    const el = document.getElementById(id)
+    if (!el) return
+    const text = val == null ? '' : String(val)
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        el.value = text
+    } else {
+        el.textContent = text
+    }
+}
+
+function getFieldText(id) {
+    const el = document.getElementById(id)
+    if (!el) return ''
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        return el.value || ''
+    }
+    return el.textContent || ''
+}
+
+function updateOutreachNoteCounter(text) {
+    const counterEl = document.getElementById('outreach-note-counter')
+    if (!counterEl) return
+    const len = (text || '').length
+    counterEl.textContent = `${len} / 300`
+    if (len > 300) {
+        counterEl.className = 'px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] text-rose-300'
+    } else {
+        counterEl.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
+    }
 }

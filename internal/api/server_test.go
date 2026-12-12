@@ -115,7 +115,7 @@ func TestColdOutreachResponseDTOJSONContract(t *testing.T) {
 }
 
 func TestColdOutreachRoute_InvalidIDAndLock(t *testing.T) {
-	h := NewHandlers(nil, nil)
+	h := NewHandlers(nil, nil, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/jobs/{id}/outreach", h.ColdOutreachJob)
 
@@ -226,13 +226,23 @@ func TestRepository_EscapeLikePatternAndSQLClauses(t *testing.T) {
 		t.Errorf("unexpected escapeSearchParam result: %v", escaped)
 	}
 
-	for _, q := range []string{buildListJobsQuery(false), buildListJobsQuery(true), countJobsQuery} {
+	listDefaultQ, _ := buildListJobsQuery(JobFilter{Limit: 50})
+	listDateQ, _ := buildListJobsQuery(JobFilter{Sort: "date", Limit: 50})
+	listFreshQ, _ := buildListJobsQuery(JobFilter{Sort: "fresh_score", MaxAgeHours: 24, Limit: 50})
+	countQ, _ := buildCountJobsQuery(JobFilter{})
+	for _, q := range []string{listDefaultQ, listDateQ, listFreshQ, countQ} {
 		if !strings.Contains(q, `ESCAPE '\'`) {
 			t.Errorf("expected ILIKE ESCAPE clause in query: %s", q)
 		}
 	}
 	if !strings.Contains(updateStatusQuery, "updated_at = NOW()") {
 		t.Errorf("expected updated_at = NOW() in updateStatusQuery: %s", updateStatusQuery)
+	}
+	if !strings.Contains(updateStatusQuery, "COALESCE(applied_at, NOW())") {
+		t.Errorf("expected COALESCE(applied_at, NOW()) in updateStatusQuery: %s", updateStatusQuery)
+	}
+	if !strings.Contains(saveColdOutreachQuery, "outreach_status") || !strings.Contains(saveColdOutreachQuery, "'drafted'") {
+		t.Errorf("expected outreach_status transition to drafted in saveColdOutreachQuery: %s", saveColdOutreachQuery)
 	}
 }
 

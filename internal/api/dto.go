@@ -7,27 +7,32 @@ import (
 )
 
 type JobDTO struct {
-	ID               string     `json:"id"`
-	Source           string     `json:"source"`
-	Title            string     `json:"title"`
-	Company          string     `json:"company"`
-	Location         string     `json:"location"`
-	URL              string     `json:"url"`
-	Description      string     `json:"description"`
-	PostedAt         *time.Time `json:"posted_at"`
-	MatchScore       *float64   `json:"match_score"`
-	SkillOverlap     []string   `json:"skill_overlap"`
-	MissingSkills    []string   `json:"missing_skills"`
-	RedFlags         []string                 `json:"red_flags"`
-	ScoreBreakdown   *analyzer.ScoreBreakdown `json:"score_breakdown,omitempty"`
-	AIAction         *string                  `json:"ai_action"`
-	AIReasoning      *string    `json:"ai_reasoning"`
-	RoleFamily       *string    `json:"role_family"`
-	Status           string     `json:"status"`
-	HasTailored      bool       `json:"has_tailored"`
-	HasInterviewPrep bool       `json:"has_interview_prep"`
-	HasColdOutreach  bool       `json:"has_cold_outreach"`
-	ScrapedAt        time.Time  `json:"scraped_at"`
+	ID                string                   `json:"id"`
+	Source            string                   `json:"source"`
+	Title             string                   `json:"title"`
+	Company           string                   `json:"company"`
+	Location          string                   `json:"location"`
+	URL               string                   `json:"url"`
+	Description       string                   `json:"description"`
+	PostedAt          *time.Time               `json:"posted_at"`
+	EffectivePostedAt time.Time                `json:"effective_posted_at"`
+	MatchScore        *float64                 `json:"match_score"`
+	SkillOverlap      []string                 `json:"skill_overlap"`
+	MissingSkills     []string                 `json:"missing_skills"`
+	RedFlags          []string                 `json:"red_flags"`
+	ScoreBreakdown    *analyzer.ScoreBreakdown `json:"score_breakdown,omitempty"`
+	AIAction          *string                  `json:"ai_action"`
+	AIReasoning       *string                  `json:"ai_reasoning"`
+	RoleFamily        *string                  `json:"role_family"`
+	Status            string                   `json:"status"`
+	Notes             string                   `json:"notes"`
+	OutreachStatus    string                   `json:"outreach_status"`
+	FollowUpAt        *time.Time               `json:"follow_up_at"`
+	AppliedAt         *time.Time               `json:"applied_at,omitempty"`
+	HasTailored       bool                     `json:"has_tailored"`
+	HasInterviewPrep  bool                     `json:"has_interview_prep"`
+	HasColdOutreach   bool                     `json:"has_cold_outreach"`
+	ScrapedAt         time.Time                `json:"scraped_at"`
 }
 
 // JobListResponse wraps a paginated job list with metadata.
@@ -64,6 +69,20 @@ type CompanyDTO struct {
 // StatusUpdateRequest is the body for PATCH /api/jobs/{id}/status.
 type StatusUpdateRequest struct {
 	Status string `json:"status"`
+}
+
+// TrackingUpdateRequest is the body for PATCH /api/jobs/{id}/tracking.
+type TrackingUpdateRequest struct {
+	Notes          *string `json:"notes"`
+	OutreachStatus *string `json:"outreach_status"`
+	FollowUpAt     *string `json:"follow_up_at"`
+}
+
+// HealthResponse represents the service and database health status.
+type HealthResponse struct {
+	Status    string `json:"status"`
+	DB        string `json:"db"`
+	Timestamp string `json:"timestamp"`
 }
 
 // TailorResponseDTO represents the response for generating ATS CV assets and Cover Letter.

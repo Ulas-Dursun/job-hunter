@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
+	"github.com/ulasdursun/job-hunter/internal/intelligence"
 )
 
 // maxBodyBytes, istek gövdesi için üst sınırdır (PATCH status gibi küçük JSON'lar için fazlasıyla yeterli).
@@ -18,17 +19,20 @@ const maxBodyBytes = 1 << 20
 // StartServer starts the dashboard HTTP server in a background goroutine.
 // Serves both the REST API and the static frontend from the "web" directory.
 // ctx iptal edildiğinde sunucu graceful shutdown yapar.
-func StartServer(ctx context.Context, port int, pool *pgxpool.Pool, tailor *analyzer.TailorService) {
+func StartServer(ctx context.Context, port int, pool *pgxpool.Pool, tailor *analyzer.TailorService, marketAnalyzer *intelligence.Analyzer) {
 	repo := NewRepository(pool)
-	h := NewHandlers(repo, tailor)
+	h := NewHandlers(repo, tailor, marketAnalyzer)
 
 	mux := http.NewServeMux()
 
 	// ── API routes ───────────────────────────────────────────────────────────
+	mux.HandleFunc("GET /api/health", h.Health)
+	mux.HandleFunc("GET /api/market-skills", h.GetMarketSkills)
 	mux.HandleFunc("GET /api/jobs", h.ListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", h.GetJob)
 	mux.HandleFunc("GET /api/stats", h.GetStats)
 	mux.HandleFunc("PATCH /api/jobs/{id}/status", h.UpdateJobStatus)
+	mux.HandleFunc("PATCH /api/jobs/{id}/tracking", h.UpdateJobTracking)
 	mux.HandleFunc("POST /api/jobs/{id}/tailor", h.TailorJob)
 	mux.HandleFunc("POST /api/jobs/{id}/interview-prep", h.InterviewPrepJob)
 	mux.HandleFunc("POST /api/jobs/{id}/outreach", h.ColdOutreachJob)

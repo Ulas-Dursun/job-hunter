@@ -12,37 +12,37 @@ import (
 
 // SkillStat holds a skill's market frequency data.
 type SkillStat struct {
-	Skill     string
-	Count     int
-	Frequency float64 // 0.0–1.0 arası, toplam iş ilanı sayısına göre
+	Skill     string  `json:"skill"`
+	Count     int     `json:"count"`
+	Frequency float64 `json:"frequency"` // 0.0–1.0 arası, toplam iş ilanı sayısına göre
 }
 
 // MarketReport holds aggregated job market analysis for a time period.
 type MarketReport struct {
-	GeneratedAt time.Time
-	PeriodDays  int
-	TotalJobs   int
-	ApplyJobs   int // action = "apply"
-	WatchJobs   int // action = "watch"
+	GeneratedAt time.Time `json:"generated_at"`
+	PeriodDays  int       `json:"period_days"`
+	TotalJobs   int       `json:"total_jobs"`
+	ApplyJobs   int       `json:"apply_jobs"` // action = "apply"
+	WatchJobs   int       `json:"watch_jobs"` // action = "watch"
 
 	// CV'de olan ve piyasada istenen skill'ler
-	MatchingSkills []SkillStat
+	MatchingSkills []SkillStat `json:"matching_skills"`
 
 	// CV'de olmayan ama piyasada sık istenen skill'ler
-	GapSkills []SkillStat
+	GapSkills []SkillStat `json:"gap_skills"`
 
 	// Piyasada en çok görülen tüm skill'ler (hem matching hem gap)
-	TopMarketSkills []SkillStat
+	TopMarketSkills []SkillStat `json:"top_market_skills"`
 
 	// En çok ilan veren şirketler
-	TopCompanies []CompanyStat
+	TopCompanies []CompanyStat `json:"top_companies"`
 }
 
 // CompanyStat holds per-company job statistics.
 type CompanyStat struct {
-	Company  string
-	JobCount int
-	AvgScore float64
+	Company  string  `json:"company"`
+	JobCount int     `json:"job_count"`
+	AvgScore float64 `json:"avg_score"`
 }
 
 // Analyzer produces market intelligence from PostgreSQL job data
@@ -74,18 +74,18 @@ func (a *Analyzer) Analyze(ctx context.Context, periodDays int) (*MarketReport, 
 	}
 
 	// ── 2. Skill frekans analizi ──────────────────────────────────────────────
-	overlapStats, err := a.fetchSkillStats(ctx, periodDays, "skill_overlap")
+	overlapStats, err := a.fetchSkillStats(ctx, periodDays, "skill_overlap", report.TotalJobs)
 	if err != nil {
 		return nil, fmt.Errorf("fetching overlap stats: %w", err)
 	}
 
-	gapStats, err := a.fetchSkillStats(ctx, periodDays, "missing_skills")
+	gapStats, err := a.fetchSkillStats(ctx, periodDays, "missing_skills", report.TotalJobs)
 	if err != nil {
 		return nil, fmt.Errorf("fetching gap stats: %w", err)
 	}
 
 	// ── 3. CV diff ────────────────────────────────────────────────────────────
-	report.TopMarketSkills = overlapStats
+	report.TopMarketSkills = mergeTopMarketSkills(overlapStats, gapStats, report.TotalJobs)
 	report.MatchingSkills = a.filterMatching(overlapStats)
 	report.GapSkills = a.filterGaps(gapStats)
 
@@ -113,7 +113,7 @@ func (a *Analyzer) fetchJobCounts(ctx context.Context, days int, report *MarketR
 	return row.Scan(&report.TotalJobs, &report.ApplyJobs, &report.WatchJobs)
 }
 
-func (a *Analyzer) fetchSkillStats(ctx context.Context, days int, column string) ([]SkillStat, error) {
+func (a *Analyzer) fetchSkillStats(ctx context.Context, days int, column string, totalJobs int) ([]SkillStat, error) {
 	var query string
 	switch column {
 	case "skill_overlap":
@@ -146,7 +146,7 @@ func (a *Analyzer) fetchSkillStats(ctx context.Context, days int, column string)
 	}
 	defer rows.Close()
 
-	var stats []SkillStat
+	stats := make([]SkillStat, 0)
 	for rows.Next() {
 		var s SkillStat
 		if err := rows.Scan(&s.Skill, &s.Count); err != nil {
@@ -155,16 +155,26 @@ func (a *Analyzer) fetchSkillStats(ctx context.Context, days int, column string)
 		stats = append(stats, s)
 	}
 
-	if len(stats) > 0 {
-		maxCount := stats[0].Count
-		for i := range stats {
-			if maxCount > 0 {
-				stats[i].Frequency = float64(stats[i].Count) / float64(maxCount)
-			}
-		}
-	}
+	applySkillFrequencies(stats, totalJobs)
 
 	return stats, rows.Err()
+}
+
+func skillFrequency(count, totalJobs int) float64 {
+	if count <= 0 || totalJobs <= 0 {
+		return 0
+	}
+	freq := float64(count) / float64(totalJobs)
+	if freq > 1.0 {
+		return 1.0
+	}
+	return freq
+}
+
+func applySkillFrequencies(stats []SkillStat, totalJobs int) {
+	for i := range stats {
+		stats[i].Frequency = skillFrequency(stats[i].Count, totalJobs)
+	}
 }
 
 func (a *Analyzer) fetchTopCompanies(ctx context.Context, days int) ([]CompanyStat, error) {
@@ -186,7 +196,7 @@ func (a *Analyzer) fetchTopCompanies(ctx context.Context, days int) ([]CompanySt
 	}
 	defer rows.Close()
 
-	var companies []CompanyStat
+	companies := make([]CompanyStat, 0)
 	for rows.Next() {
 		var c CompanyStat
 		if err := rows.Scan(&c.Company, &c.JobCount, &c.AvgScore); err != nil {
@@ -197,9 +207,46 @@ func (a *Analyzer) fetchTopCompanies(ctx context.Context, days int) ([]CompanySt
 	return companies, rows.Err()
 }
 
+// mergeTopMarketSkills, overlap ve gap skill listelerini lowercase isim bazında birleştirir,
+// gürültü skill'leri eler, toplam ilan sayısına göre frekansı yeniden hesaplar (max 1.0)
+// ve sayıya (eşitlikte ada) göre sıralı en üst 12 skill'i döner.
+func mergeTopMarketSkills(overlapStats, gapStats []SkillStat, totalJobs int) []SkillStat {
+	counts := make(map[string]int)
+	for _, list := range [][]SkillStat{overlapStats, gapStats} {
+		for _, s := range list {
+			name := strings.ToLower(strings.TrimSpace(s.Skill))
+			if name == "" || isNoiseSkill(name) {
+				continue
+			}
+			counts[name] += s.Count
+		}
+	}
+
+	merged := make([]SkillStat, 0, len(counts))
+	for skill, count := range counts {
+		merged = append(merged, SkillStat{
+			Skill:     skill,
+			Count:     count,
+			Frequency: skillFrequency(count, totalJobs),
+		})
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Count != merged[j].Count {
+			return merged[i].Count > merged[j].Count
+		}
+		return merged[i].Skill < merged[j].Skill
+	})
+
+	if len(merged) > 12 {
+		merged = merged[:12]
+	}
+	return merged
+}
+
 // filterMatching, candidate CV'sindeki skill'leri döndürür.
 func (a *Analyzer) filterMatching(stats []SkillStat) []SkillStat {
-	var result []SkillStat
+	result := make([]SkillStat, 0)
 	for _, s := range stats {
 		if _, ok := a.candidateSkills[s.Skill]; ok {
 			result = append(result, s)
@@ -217,7 +264,7 @@ func (a *Analyzer) filterMatching(stats []SkillStat) []SkillStat {
 
 // filterGaps, CV'de olmayan ama piyasada istenen skill'leri döndürür.
 func (a *Analyzer) filterGaps(stats []SkillStat) []SkillStat {
-	var result []SkillStat
+	result := make([]SkillStat, 0)
 	for _, s := range stats {
 		if _, ok := a.candidateSkills[s.Skill]; !ok {
 			// Çok generic veya irrelevant skill'leri filtrele
