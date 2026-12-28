@@ -3,19 +3,20 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Job Hunter · AI Destekli Kariyer Radarı (v2.2)</title>
+    <title>Job Hunter</title>
     <!-- Anti-cache meta headers -->
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/tailwind.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
             theme: {
                 extend: {
                     colors: {
+                        cyan: {300:'#c5bdff',400:'#aca2ff',500:'#796ae6',600:'#6956e6'},
                         brand: {
                             50: '#ecfeff',
                             100: '#cffafe',
@@ -25,14 +26,14 @@
                             900: '#164e63',
                         },
                         dark: {
-                            bg: '#060913',
-                            surface: '#0b1120',
-                            card: '#0f172a',
+                            bg: '#0b0e14',
+                            surface: '#121720',
+                            card: '#191f2b',
                             cardHover: '#131e36',
-                            border: '#1e293b',
+                            border: '#29313e',
                             borderHover: '#334155',
-                            text: '#94a3b8',
-                            textMuted: '#64748b',
+                            text: '#c4ccda',
+                            textMuted: '#98a3b6',
                             textHeading: '#f1f5f9',
                         }
                     },
@@ -47,24 +48,9 @@
     <style>
         /* Custom scrollbar */
         ::-webkit-scrollbar { width: 6px; height: 6px; }
-        ::-webkit-scrollbar-track { background: #060913; }
-        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 3px; }
+        ::-webkit-scrollbar-track { background: #0b0e14; }
+        ::-webkit-scrollbar-thumb { background: #29313e; border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #334155; }
-
-        /* Subtle grid background */
-        .bg-grid {
-            background-size: 40px 40px;
-            background-image: 
-                linear-gradient(to right, rgba(30, 41, 59, 0.3) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(30, 41, 59, 0.3) 1px, transparent 1px);
-        }
-
-        /* Glassmorphism */
-        .glass-header {
-            background: rgba(11, 17, 32, 0.85);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-        }
 
         .line-clamp-2 {
             display: -webkit-box;
@@ -80,20 +66,11 @@
             overflow: hidden;
         }
 
-        /* Smooth card hover lift */
-        .job-card {
-            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .job-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(34, 211, 238, 0.2);
-        }
-
         /* Kanban Board Specific Styles */
         .kanban-col {
-            min-width: 290px;
+            min-width: 242px;
             max-width: 330px;
-            flex: 1 1 290px;
+            flex: 1 1 242px;
         }
         .kanban-col-cards {
             min-height: 480px;
@@ -115,208 +92,206 @@
             border-color: rgba(34, 211, 238, 0.6) !important;
             background-color: rgba(6, 182, 212, 0.06) !important;
         }
+
+        /* Job Hunter workspace */
+        :root{color-scheme:dark;--ink:#f2f4fb;--hint:#9da9bc;--line:#29313e;--accent:#b7adff;--surface:#121720}
+        body.jh{margin:0;background:#0b0e14;color:var(--ink);font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+        .jh *{box-sizing:border-box}
+        .jh button,.jh summary,.jh select{cursor:pointer}
+        .jh :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+        .jh .hidden{display:none!important}
+        .jh .j-wrap{max-width:1540px;margin:auto;padding-inline:clamp(16px,3vw,48px)}
+        .jh .j-flex,.jh .j-btn,.jh .j-row,.jh .j-field,.jh .j-nav button,.jh .j-menu summary{display:flex;align-items:center;gap:8px;min-width:0}
+        .jh .j-row{justify-content:space-between}
+        .jh .j-head{border-bottom:1px solid var(--line);background:#10141d}
+        .jh .j-head>.j-wrap{height:68px;gap:40px}
+        .jh .j-brand{font-size:19px;font-weight:700;letter-spacing:-.7px;gap:11px}
+        .jh .j-mark{width:34px;height:34px}
+        .jh .j-nav{height:100%;gap:22px;margin-right:auto}
+        .jh .j-nav button{height:100%;border-bottom:2px solid transparent;font-size:14px;color:var(--hint);font-weight:550;padding:2px 3px 0}
+        .jh .j-nav button[aria-pressed=true]{border-color:#a397ff;color:var(--accent)}
+        .jh .j-icon{flex:none;width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+        .jh .j-btn,.jh .j-menu summary,.jh .j-field,.jh .j-select{border-radius:8px;background:var(--surface);border:1px solid var(--line);color:#c6cfe0;padding:0 11px;height:37px;font-size:13px;font-weight:500;justify-content:center}
+        .jh .j-btn,.jh .j-menu summary{white-space:nowrap;transition:background-color .15s}
+        .jh .j-menu summary,.jh .j-square{width:37px;padding:0}
+        .jh .j-menu{position:relative}
+        .jh summary{list-style:none}
+        .jh summary::-webkit-details-marker{display:none}
+        .jh .j-pop{position:absolute;top:44px;right:0;padding:12px 15px;width:212px;background:#191f2b;border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:2;color:#bdc6da;box-shadow:0 12px 30px #0006;z-index:10}
+        .jh .j-pop button{width:100%;margin-top:8px;border-top:1px solid #313a4a;color:#ffa3ae;text-align:left;padding-top:8px}
+        .jh .j-btn:hover,.jh .j-menu summary:hover,.jh .j-select:hover,.jh .j-field:focus-within{background:#1e2432;border-color:#455066;color:#fff}
+        .jh .j-subhead{margin:28px 0 23px;gap:16px;flex-wrap:wrap}
+        .jh .j-subhead h1{font-size:26px;line-height:1.22;letter-spacing:-.9px;font-weight:650}
+        .jh #results-count{color:#bfb6ff;background:#a897ff1a;border-radius:7px;padding:2px 9px;font-size:14px;font-weight:600;margin-left:3px}
+        .jh .j-search{width:clamp(230px,25vw,380px);color:var(--hint);justify-content:flex-start}
+        .jh .j-search input{width:100%;min-width:0;color:var(--ink);background:transparent;outline:none}
+        .jh .j-search input::placeholder{color:#8d99ae}
+        .jh .j-layout{display:grid;grid-template-columns:212px minmax(0,1fr);align-items:start;gap:24px}
+        .jh .j-sidebar{border:1px solid var(--line);background:#10151e;border-radius:13px;padding:16px}
+        .jh .j-sidebar summary{font-weight:600}
+        .jh .j-link{color:var(--accent);font-weight:500;font-size:12px}
+        .jh .j-link:hover{text-decoration:underline}
+        .jh .j-facet{font-size:13px;width:100%;height:31px;text-align:left;color:#c8d0de}
+        .jh .j-facet:before{content:"";border:1px solid #536078;background:#161c26;border-radius:4px;width:15px;height:15px}
+        .jh .j-facet[aria-pressed=true]:before{background:#7762ed;border-color:#9686ff;content:"✓";text-align:center;line-height:13px;color:white;font-weight:700;font-size:11px}
+        .jh .j-facet:hover,.jh .j-facet[aria-pressed=true]{color:#e3dfff}
+        .jh .j-facet span{font-size:12px;font-variant-numeric:tabular-nums;color:var(--hint);margin-left:auto}
+        .jh .j-section{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:1.1px;color:var(--hint);margin:16px 0 5px}
+        .jh .j-sidebar .j-select{display:block;width:100%;height:34px;background:#181e29;margin-top:8px;padding:0 6px}
+        .jh .j-sidebar .j-section:first-of-type{margin-top:13px}
+        .jh #filter-indicator{color:var(--accent);font-size:12px}
+        .jh .j-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+        .jh .j-card{display:flex;flex-direction:column;gap:13px;border-radius:13px;background:var(--surface);border:1px solid var(--line);padding:18px 18px 13px;min-width:0;transition:border-color .15s}
+        .jh .j-card:hover{border-color:#48546b}
+        .jh .j-card-head{gap:12px;align-items:flex-start}
+        .jh .j-company{display:grid;place-items:center;width:41px;height:41px;border-radius:11px;flex:none;font-size:18px;font-weight:650;border:1px solid #ffffff0c}
+        .jh .j-title{min-width:0;flex:1;text-align:left}
+        .jh .j-title strong{display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-size:16px;line-height:1.35;letter-spacing:-.3px;font-weight:620;color:#f3f5fc;overflow-wrap:anywhere}
+        .jh .j-title:hover strong{color:var(--accent)}
+        .jh .j-truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+        .jh .j-title span{display:block;font-size:13px;color:#acb6c8;margin-top:3px}
+        .jh .j-score{display:grid;place-items:center;flex:none;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums;width:44px;height:44px;border-radius:50%;background:radial-gradient(closest-side,#121720 85%,transparent 89%),conic-gradient(currentColor var(--score),#293343 0)}
+        .jh .j-meta{font-size:12px;color:#a7b3c6;gap:6px}
+        .jh .j-meta .j-icon{width:14px;height:14px}
+        .jh .j-skills{display:flex;gap:6px;overflow:hidden;align-items:center}
+        .jh .j-skills span{font-size:12px;color:#c7d0df;background:#202836;border-radius:6px;padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .jh .j-skills .j-warn{background:#ecc86c10;color:#e3be7e}
+        .jh .j-reason{font-size:13px;line-height:1.55;color:#b3bdd0;overflow-wrap:anywhere}
+        .jh .j-actions{margin-top:auto;border-top:1px solid var(--line);padding-top:12px;flex-wrap:wrap;gap:5px}
+        .jh .j-actions .j-btn,.jh .j-actions select{height:31px;padding:0 9px;font-size:12px;border-radius:7px;gap:5px}
+        .jh .j-actions .j-icon{width:14px;height:14px}
+        .jh .j-actions .j-plain{border-color:transparent;color:#b3bed1}
+        .jh .j-actions .j-primary{background:#6956e6;border-color:#7c6af4;color:white;font-weight:600}
+        .jh .j-primary:hover{background:#7867ed}
+        .jh .j-actions .j-spacer{margin-left:auto}
+        .jh #market-skills-panel{margin-bottom:17px}
+        .jh #pagination{flex-wrap:wrap}
+        .jh #detail-modal [class*="text-[10px]"]{font-size:12px}
+        .jh #market-skills-toggle-btn[aria-expanded=true]{border-color:#6956e6;color:var(--accent)}
+        .jh #job-menu summary .j-icon{stroke-width:3.4}
+        .jh #kanban-columns .kanban-card [class*="text-[9px]"],.jh #kanban-columns .kanban-card [class*="text-[10px]"]{font-size:11px}
+        .jh #kanban-columns .kanban-card h4{font-size:13px;line-height:1.4}
+        .jh #kanban-columns .kanban-card select{min-width:0}
+        .jh #modal-title{font-size:18px;white-space:normal;line-height:1.35;overflow-wrap:anywhere;outline:none}
+        .jh #modal-desc,.jh #modal-reasoning{font:13px/1.6 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}
+        .jh #modal-tailor-btn,.jh #modal-apply-link{box-shadow:none;background:#6956e6;color:white}
+        .jh #modal-tailor-btn:hover,.jh #modal-apply-link:hover{background:#7867ed}
+        .jh #pagination .bg-cyan-500{color:white}
+        .jh #detail-modal>div>div:last-child{gap:10px}
+        .jh #detail-modal>div>div:last-child button,.jh #modal-apply-link{font-weight:550;padding:7px 10px}
+        @media (max-width:1140px){.jh .j-layout{grid-template-columns:186px minmax(0,1fr);gap:15px}.jh .j-card{padding:14px}.jh .j-sidebar{padding:13px}.jh .j-card-head{gap:9px}}
+        @media (max-width:1000px){.jh .j-grid{grid-template-columns:minmax(0,1fr)}}
+        @media (max-width:760px){
+            .jh .j-head>.j-wrap{height:auto;flex-wrap:wrap;gap:0;padding-top:12px}
+            .jh .j-nav{order:3;width:100%;height:46px;margin-top:5px}
+            .jh .j-nav button{font-size:13px}
+            .jh .j-head .j-btn span{display:none}
+            .jh .j-subhead{margin:19px 0 13px;gap:12px}
+            .jh .j-subhead h1{font-size:22px}
+            .jh .j-tools{width:100%}
+            .jh .j-search{flex:1}
+            .jh .j-tools select{max-width:43%}
+            .jh .j-layout{grid-template-columns:minmax(0,1fr)}
+            .jh .j-sidebar{padding:10px 13px}
+            .jh .j-actions .j-btn{padding:0 6px}
+            .jh .j-actions .j-icon{display:none}
+            .jh .j-facet{height:36px}
+            .jh #detail-modal{padding:8px}
+            .jh #detail-modal .p-6,.jh #detail-modal .p-4{padding:12px}
+            .jh #detail-modal>div{overflow-y:auto;display:block;max-height:95dvh}
+            .jh #detail-modal>div>div:first-child{gap:8px}
+            .jh #detail-modal>div>div:last-child>div{flex-wrap:wrap}
+            .jh #modal-title{font-size:16px}
+            .jh #modal-score{padding:4px 7px;font-size:13px}
+            .jh #market-skills-panel .flex{flex-wrap:wrap}
+            .jh #market-skills-panel{padding:12px}
+            .jh #toast-container{right:14px;left:14px}
+        }
+        @media (max-width:380px){.jh .j-company{display:none}.jh .j-actions .j-btn{padding:0 4px}.jh .j-card{padding:12px}.jh .j-actions{gap:3px}}
     </style>
 </head>
-<body class="bg-dark-bg text-dark-text font-sans antialiased min-h-screen bg-grid selection:bg-brand-500 selection:text-black">
+<body class="jh antialiased">
 
-    <!-- ═════════════════════════════════════════════════════════════════════
-         TOP NAVBAR (Sticky Glassmorphic)
-    ═════════════════════════════════════════════════════════════════════ -->
-    <header class="sticky top-0 z-40 glass-header border-b border-dark-border">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div class="flex items-center justify-between h-16 gap-4">
-                
-                <!-- Left: Brand / Logo -->
-                <div class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/20 text-white font-bold text-lg">
-                        🎯
+    <header class="j-head">
+        <div class="j-wrap j-row">
+            <div class="j-flex j-brand">
+                <svg class="j-mark" viewBox="0 0 34 34" aria-hidden="true">
+                    <rect width="34" height="34" rx="10" fill="#6956e6"/>
+                    <path d="M8 22l6-6 4 4 8-10m-7 0h7v7" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                Job Hunter
+            </div>
+            <nav class="j-flex j-nav" aria-label="Görünümler">
+                <button id="btn-view-feed" onclick="setViewMode('feed')" aria-pressed="true"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 12a8.8 8.8 0 1 1-17.6 0 8.8 8.8 0 1 1 17.6 0ZM16 8l-2.4 5.6L8 16l2.4-5.6z"/></svg>Keşfet</button>
+                <button id="btn-view-kanban" onclick="setViewMode('kanban')" aria-pressed="false"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm5 0v16m6-16v16"/></svg>Takip panosu</button>
+            </nav>
+            <div class="j-flex">
+                <button id="market-skills-toggle-btn" class="j-btn" onclick="toggleMarketSkillsPanel()" title="Beceri analizi" aria-label="Beceri analizi" aria-expanded="false"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11m8 9V4m8 16V8"/></svg><span>Beceri analizi</span></button>
+                <button class="j-btn j-square" onclick="load(true)" aria-label="İlanları yenile" title="İlanları yenile"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5m11-4a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2"/></svg></button>
+                <details class="j-menu" id="job-menu">
+                    <summary aria-label="İstatistikler ve diğer işlemler" title="İstatistikler ve diğer işlemler"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1M12 12h.1M19 12h.1"/></svg></summary>
+                    <div class="j-pop">
+                        <div class="j-row">Toplam ilan <b id="nav-total">0</b></div>
+                        <div class="j-row">Başvuru önerisi <b id="nav-apply">0</b></div>
+                        <div class="j-row">İzleme önerisi <b id="nav-watch">0</b></div>
+                        <div class="j-row">Ortalama skor <b id="nav-avg">0</b></div>
+                        <button onclick="document.getElementById('job-menu').open=false;openClearModal()">Tüm ilanları temizle</button>
                     </div>
-                    <div>
-                        <div class="flex items-center gap-2">
-                            <h1 class="text-base font-bold text-dark-textHeading tracking-tight">Job Hunter AI</h1>
-                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                                Canlı Radar
-                            </span>
-                        </div>
-                        <p class="text-xs text-dark-textMuted">Autonomous Career Intelligence · Backend, Cloud & Data</p>
-                    </div>
-                </div>
-
-                <!-- Center: Live Key Stats Summary -->
-                <div class="hidden lg:flex items-center gap-6 text-xs">
-                    <div class="flex items-center gap-2">
-                        <span class="text-dark-textMuted">Toplam:</span>
-                        <span id="nav-total" class="font-bold text-dark-textHeading font-mono text-sm">—</span>
-                    </div>
-                    <div class="w-px h-4 bg-dark-border"></div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-emerald-400">🔥 Hemen Başvur:</span>
-                        <span id="nav-apply" class="font-bold text-emerald-400 font-mono text-sm">—</span>
-                    </div>
-                    <div class="w-px h-4 bg-dark-border"></div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-cyan-400">⚡ İncele:</span>
-                        <span id="nav-watch" class="font-bold text-cyan-400 font-mono text-sm">—</span>
-                    </div>
-                    <div class="w-px h-4 bg-dark-border"></div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-dark-textMuted">Ort. Skor:</span>
-                        <span id="nav-avg" class="font-bold text-purple-400 font-mono text-sm">—</span>
-                    </div>
-                </div>
-
-                <!-- Right: Action Controls -->
-                <div class="flex items-center gap-2.5">
-                    <button id="market-skills-toggle-btn" onclick="toggleMarketSkillsPanel()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-dark-card hover:border-cyan-500/40 text-dark-text hover:text-cyan-300 border border-dark-border transition whitespace-nowrap" title="Piyasa yetenek açığı ve en çok aranan becerileri görüntüle">
-                        <span>📊</span>
-                        <span>Yetenek Açığı</span>
-                    </button>
-
-                    <button onclick="load(true)" class="p-2 rounded-lg bg-dark-card border border-dark-border hover:border-cyan-500/40 text-dark-text hover:text-cyan-400 transition" title="Yenile">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                    </button>
-
-                    <!-- Prominent Clear All Button -->
-                    <button onclick="openClearModal()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition shadow-sm" title="Tüm ilanları veritabanından kalıcı olarak siler">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        Tümünü Temizle
-                    </button>
-                </div>
-
+                </details>
             </div>
         </div>
     </header>
-
-    <!-- ═════════════════════════════════════════════════════════════════════
-         MAIN CONTAINER
-    ═════════════════════════════════════════════════════════════════════ -->
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-
-        <!-- 1. CATEGORY / REGION TABS (Senior Level Segmentation) -->
-        <div class="bg-dark-surface p-2 rounded-2xl border border-dark-border shadow-xl">
-            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar" id="category-tabs">
-                <button onclick="setCategory('all')" data-cat="all" class="cat-btn active flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition bg-brand-500/15 text-cyan-300 border border-brand-500/30">
-                    <span>🌐</span>
-                    <span>Tüm İlanlar</span>
-                    <span id="count-all" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('top')" data-cat="top" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>⭐</span>
-                    <span>En İyiler (≥ 7.5)</span>
-                    <span id="count-top" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('junior')" data-cat="junior" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent" title="0-2 Yıl, Junior, Graduate, New Grad, Associate ve Genç Yetenek ilanları">
-                    <span>🎓</span>
-                    <span>Junior / 0-2 Yıl</span>
-                    <span id="count-junior" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('backend')" data-cat="backend" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>⚙️</span>
-                    <span>Backend (Go/Java/Py)</span>
-                    <span id="count-backend" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('devops')" data-cat="devops" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>☁️</span>
-                    <span>DevOps & Cloud</span>
-                    <span id="count-devops" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('data')" data-cat="data" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>📊</span>
-                    <span>Data, ML & AI</span>
-                    <span id="count-data" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('tr')" data-cat="tr" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>🇹🇷</span>
-                    <span>İstanbul & TR</span>
-                    <span id="count-tr" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('eu')" data-cat="eu" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>🇪🇺</span>
-                    <span>Brüksel & Avrupa</span>
-                    <span id="count-eu" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
-                <button onclick="setCategory('ats')" data-cat="ats" class="cat-btn flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent">
-                    <span>🏢</span>
-                    <span>Şirket ATS</span>
-                    <span id="count-ats" class="ml-1 px-1.5 py-0.5 rounded-md bg-white/5 text-[10px] font-mono">0</span>
-                </button>
+    <main class="j-wrap">
+        <div class="j-row j-subhead">
+            <div class="j-flex"><h1 id="view-title">Yeni ilanlar</h1><span id="results-count" aria-live="polite">…</span></div>
+            <div class="j-flex j-tools">
+                <label class="j-field j-search"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15 15l5.5 5.5"/></svg>
+                    <input id="search-input" type="search" oninput="handleSearch(this.value)" placeholder="İlan veya beceri ara" aria-label="İlan ara">
+                </label>
+                <select id="sort-select" class="j-select" onchange="setSort(this.value)" aria-label="Sıralama">
+                    <option value="fresh_score">Güncellik + skor</option><option value="score">En yüksek skor</option><option value="date">En yeni</option>
+                </select>
             </div>
         </div>
-
-        <!-- 2. SEARCH, SORT & STATUS FILTER TOOLBAR -->
-        <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-dark-surface/60 p-3 rounded-xl border border-dark-border">
-            
-            <!-- Left: Search Box -->
-            <div class="relative flex-1 max-w-md">
-                <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-dark-textMuted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                <input type="text" id="search-input" oninput="handleSearch(this.value)" placeholder="Pozisyon, şirket, teknoloji (Go, Java, Docker, Python)..." class="w-full pl-9 pr-3 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-dark-textHeading placeholder-dark-textMuted focus:outline-none focus:border-cyan-400/60 focus:ring-1 focus:ring-cyan-400/30 transition">
-            </div>
-
-            <!-- Right: Secondary Filters, Sort & View Switcher -->
-            <div class="flex flex-wrap items-center gap-2 text-xs">
-                
-                <!-- Quick Toggle: Only Relevant (Score >= 5.0) -->
-                <button id="relevance-btn" onclick="toggleOnlyRelevant()" class="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold text-xs transition shadow-sm hover:bg-emerald-500/25" title="Sadece profiline uyan (Skor ≥ 5.0) ve elenmemiş ilanları gösterir">
-                    <span id="relevance-indicator">✓</span>
-                    <span>Sadece Uygunlar (≥ 5.0)</span>
-                </button>
-
-                <!-- Action Filter Dropdown -->
-                <select id="action-filter" onchange="setAction(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
-                    <option value="">🎯 Tüm AI Kararları</option>
-                    <option value="apply">🔥 Apply (Başvur)</option>
-                    <option value="watch">👀 Watch (İncele)</option>
-                    <option value="skip">✗ Skip (Atlandı)</option>
-                </select>
-
-                <!-- Status Filter Dropdown -->
-                <select id="status-filter" onchange="setStatus(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
-                    <option value="">📌 Tüm Durumlar</option>
-                    <option value="new">Yeni</option>
-                    <option value="applied">Başvurdum</option>
-                    <option value="interview">Mülakat</option>
-                    <option value="offer">Teklif 🎉</option>
-                    <option value="rejected">Reddedildi</option>
-                    <option value="skipped">Geçildi</option>
-                </select>
-
-                <!-- Age / Freshness Filter Dropdown -->
-                <select id="age-filter" onchange="setMaxAge(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
-                    <option value="">⏱️ Tüm Tarihler</option>
-                    <option value="24">⚡ Son 24 Saat</option>
-                    <option value="72">🕒 Son 72 Saat</option>
-                    <option value="168">📅 Son 7 Gün</option>
-                </select>
-
-                <!-- Sort Dropdown -->
-                <select id="sort-select" onchange="setSort(this.value)" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
-                    <option value="score">↓ En Yüksek Skor</option>
-                    <option value="fresh_score">⚡ Taze + Yüksek Skor</option>
-                    <option value="date">↓ En Yeni İlanlar</option>
-                </select>
-
-                <!-- View Switcher (Feed / Kanban) -->
-                <div class="flex items-center bg-dark-card border border-dark-border rounded-lg p-0.5 ml-1">
-                    <button id="btn-view-feed" onclick="setViewMode('feed')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30" title="Standart kart/liste akışı">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
-                        <span>Liste</span>
-                    </button>
-                    <button id="btn-view-kanban" onclick="setViewMode('kanban')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-dark-text hover:text-white transition" title="Aşamalara göre sütunlu İş Takip Panosu">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2"/></svg>
-                        <span>Kanban Panosu</span>
-                    </button>
-                </div>
-            </div>
-        </div>
-
+        <div class="j-layout">
+            <aside class="j-sidebar">
+                <details id="job-filters" open>
+                    <summary class="j-row">
+                        <span class="j-flex"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg>Filtreler <span id="filter-indicator"></span></span>
+                        <button class="j-link" onclick="event.preventDefault();resetFilters()">Sıfırla</button>
+                    </summary>
+                    <h2 class="j-section">Uygunluk</h2>
+                    <button id="relevance-btn" class="j-flex j-facet" aria-pressed="true" onclick="toggleOnlyRelevant()" title="Yeni ilanlarda en az 5 puan alan ve elenmeyenler">Bana uygun</button>
+                    <button class="j-flex j-facet" data-cat="top" onclick="setCategory('top')" aria-pressed="false">Skor 7.5+<span id="count-top"></span></button>
+                    <button class="j-flex j-facet" data-cat="junior" onclick="setCategory('junior')" aria-pressed="false">Junior / New Grad<span id="count-junior"></span></button>
+                    <h2 class="j-section">Alan</h2>
+                    <button class="j-flex j-facet" data-cat="backend" onclick="setCategory('backend')" aria-pressed="false">Backend<span id="count-backend"></span></button>
+                    <button class="j-flex j-facet" data-cat="devops" onclick="setCategory('devops')" aria-pressed="false">Cloud / DevOps<span id="count-devops"></span></button>
+                    <button class="j-flex j-facet" data-cat="data" onclick="setCategory('data')" aria-pressed="false">Data<span id="count-data"></span></button>
+                    <h2 class="j-section">Bölge</h2>
+                    <button class="j-flex j-facet" data-cat="tr" onclick="setCategory('tr')" aria-pressed="false">Türkiye<span id="count-tr"></span></button>
+                    <button class="j-flex j-facet" data-cat="eu" onclick="setCategory('eu')" aria-pressed="false">Avrupa<span id="count-eu"></span></button>
+                    <h2 class="j-section">Kaynak</h2>
+                    <button class="j-flex j-facet" data-cat="ats" onclick="setCategory('ats')" aria-pressed="false">Doğrudan ATS<span id="count-ats"></span></button>
+                    <h2 class="j-section">İlan</h2>
+                    <select id="status-filter" class="j-select" onchange="setStatus(this.value)" aria-label="Başvuru durumu">
+                        <option value="">Tüm durumlar</option><option value="new" selected>Yeni ilanlar</option><option value="applied">Başvurdum</option><option value="interview">Mülakat</option><option value="offer">Teklif</option><option value="rejected">Reddedildi</option><option value="skipped">Geçildi</option>
+                    </select>
+                    <select id="action-filter" class="j-select" onchange="setAction(this.value)" aria-label="AI önerisi">
+                        <option value="">Tüm öneriler</option><option value="apply">Başvur</option><option value="watch">İzle</option><option value="skip">Geç</option>
+                    </select>
+                    <select id="age-filter" class="j-select" onchange="setMaxAge(this.value)" aria-label="İlan yaşı">
+                        <option value="">Tüm tarihler</option><option value="24">Son 24 saat</option><option value="72">Son 3 gün</option><option value="168">Son 7 gün</option>
+                    </select>
+                </details>
+            </aside>
+            <div style="min-width:0">
         <!-- 2b. COLLAPSIBLE SKILL-GAP MARKET ANALYTICS PANEL -->
         <section id="market-skills-panel" class="hidden bg-dark-surface border border-cyan-500/25 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-dark-border pb-3">
                 <div class="space-y-0.5">
                     <div class="flex items-center gap-2 flex-wrap">
                         <h2 class="text-sm font-bold text-dark-textHeading flex items-center gap-1.5">
-                            <span>📊</span>
                             <span>Piyasa Yetenek Açığı (Skill-Gap Analizi)</span>
                         </h2>
                         <span id="market-skills-meta" class="text-[11px] font-mono text-dark-textMuted"></span>
@@ -331,7 +306,7 @@
                         <button type="button" onclick="setMarketSkillsDays(30)" data-days="30" class="ms-period-btn px-2.5 py-1 rounded-md font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition">30 Gün</button>
                     </div>
                     <button type="button" onclick="refreshMarketSkills()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-dark-card border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition" title="Veriyi sunucudan yeniden yükle">
-                        🔄 Yenile
+                        Yenile
                     </button>
                     <button type="button" onclick="toggleMarketSkillsPanel()" class="p-1.5 rounded-lg bg-dark-card border border-dark-border text-dark-textMuted hover:text-white transition" title="Paneli Kapat">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -344,40 +319,27 @@
             </div>
         </section>
 
-        <!-- 3. FEED HEADER / META -->
-        <div class="flex items-center justify-between text-xs text-dark-textMuted px-1">
-            <div id="results-count">Yükleniyor...</div>
-            <div id="filter-indicator" class="flex items-center gap-2"></div>
-        </div>
-
-        <!-- 4a. JOBS FEED GRID (Liste Görünümü) -->
-        <div id="jobs-container" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <!-- Dynamic Cards Rendered by JS -->
-        </div>
-
+        <div id="jobs-container" class="j-grid"></div>
         <!-- 4b. KANBAN BOARD CONTAINER (İş Takip Panosu) -->
         <div id="kanban-container" class="hidden space-y-3 pb-4">
             <!-- Kanban Quick City & Score Filter Bar -->
             <div class="flex flex-wrap items-center justify-between gap-2 bg-dark-surface/80 border border-dark-border rounded-xl p-2.5 text-xs">
                 <div class="flex items-center gap-1.5 flex-wrap" id="kanban-city-pills">
-                    <span class="text-dark-textMuted font-medium mr-1">📍 Konum Filtresi:</span>
-                    <button onclick="setKanbanCity('')" data-kcity="" class="kcity-btn px-2.5 py-1 rounded-lg font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition">🌐 Tümü</button>
-                    <button onclick="setKanbanCity('tr')" data-kcity="tr" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🇹🇷 Türkiye</button>
-                    <button onclick="setKanbanCity('be')" data-kcity="be" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🇧🇪 Brüksel</button>
-                    <button onclick="setKanbanCity('nl')" data-kcity="nl" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🇳🇱 Hollanda</button>
-                    <button onclick="setKanbanCity('de')" data-kcity="de" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🇩🇪 Almanya</button>
-                    <button onclick="setKanbanCity('dk')" data-kcity="dk" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🇩🇰 Kopenhag</button>
-                    <button onclick="setKanbanCity('remote')" data-kcity="remote" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">🏠 Remote</button>
+                    <span class="text-dark-textMuted font-medium mr-1">Konum Filtresi:</span>
+                    <button onclick="setKanbanCity('')" data-kcity="" class="kcity-btn px-2.5 py-1 rounded-lg font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition">Tümü</button>
+                    <button onclick="setKanbanCity('tr')" data-kcity="tr" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Türkiye</button>
+                    <button onclick="setKanbanCity('be')" data-kcity="be" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Brüksel</button>
+                    <button onclick="setKanbanCity('nl')" data-kcity="nl" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Hollanda</button>
+                    <button onclick="setKanbanCity('de')" data-kcity="de" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Almanya</button>
+                    <button onclick="setKanbanCity('dk')" data-kcity="dk" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Kopenhag</button>
+                    <button onclick="setKanbanCity('remote')" data-kcity="remote" class="kcity-btn px-2.5 py-1 rounded-lg font-medium bg-dark-card text-dark-text hover:text-white border border-dark-border transition">Remote</button>
                 </div>
                 <div class="flex items-center gap-2">
-                    <div class="relative">
-                        <input type="text" id="kanban-search-input" oninput="handleSearch(this.value)" placeholder="Kanban'da ara (şirket, şehir, Go, Python)..." class="w-56 pl-2.5 pr-2.5 py-1 rounded-lg bg-dark-card border border-dark-border text-xs text-dark-textHeading placeholder-dark-textMuted focus:outline-none focus:border-cyan-400/60">
-                    </div>
                     <select id="kanban-min-score" onchange="setKanbanMinScore(this.value)" class="px-2.5 py-1 rounded-lg bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/60">
                         <option value="0">Tüm Skorlar</option>
-                        <option value="6.8">⚡ Skor ≥ 6.8</option>
-                        <option value="7.4">🔥 Skor ≥ 7.4 (Strong)</option>
-                        <option value="8.0">💎 Skor ≥ 8.0 (Jackpot)</option>
+                        <option value="6.8">Skor ≥ 6.8</option>
+                        <option value="7.4">Skor ≥ 7.4</option>
+                        <option value="8.0">Skor ≥ 8.0</option>
                     </select>
                 </div>
             </div>
@@ -392,19 +354,21 @@
         <!-- 5. PAGINATION (Liste modunda aktif) -->
         <div id="pagination" class="flex items-center justify-center gap-2 pt-4 pb-12"></div>
 
+            </div>
+        </div>
     </main>
 
     <!-- ═════════════════════════════════════════════════════════════════════
          JOB DETAIL MODAL / DRAWER
     ═════════════════════════════════════════════════════════════════════ -->
-    <div id="detail-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div id="detail-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
         <div class="bg-dark-surface border border-dark-border rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             
             <!-- Modal Header -->
             <div class="p-6 border-b border-dark-border flex items-start justify-between gap-4 bg-dark-card/50">
                 <div class="space-y-1.5 flex-1 min-w-0">
                     <div class="flex items-center gap-2 flex-wrap" id="modal-badges"></div>
-                    <h2 id="modal-title" class="text-xl font-bold text-dark-textHeading truncate"></h2>
+                    <h2 id="modal-title" tabindex="-1" class="text-xl font-bold text-dark-textHeading truncate"></h2>
                     <div class="flex items-center gap-3 text-xs text-dark-textMuted flex-wrap">
                         <span id="modal-company" class="font-semibold text-cyan-400"></span>
                         <span>•</span>
@@ -416,7 +380,7 @@
 
                 <div class="flex items-center gap-3 flex-shrink-0">
                     <div id="modal-score" class="text-center px-3 py-1.5 rounded-xl border font-mono font-bold text-base"></div>
-                    <button onclick="closeDetailModal()" class="p-2 rounded-lg text-dark-text hover:text-white bg-dark-card border border-dark-border hover:border-slate-500 transition">
+                    <button aria-label="Kapat" onclick="closeDetailModal()" class="p-2 rounded-lg text-dark-text hover:text-white bg-dark-card border border-dark-border hover:border-slate-500 transition">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                     </button>
                 </div>
@@ -428,15 +392,14 @@
                 <!-- AI Evaluation Breakdown -->
                 <div class="p-4 rounded-xl bg-dark-card border border-dark-border space-y-3">
                     <div class="flex items-center gap-2 font-semibold text-dark-textHeading text-sm">
-                        <span>🤖</span>
-                        <span>AI Eşleşme Analizi & Gerekçesi</span>
+                        <span>Eşleşme gerekçesi</span>
                     </div>
                     <p id="modal-reasoning" class="text-dark-text text-xs italic bg-black/20 p-3 rounded-lg border border-white/5"></p>
 
                     <!-- Explainable Score Breakdown -->
                     <div id="modal-breakdown-container" class="hidden p-2.5 rounded-lg bg-black/25 border border-white/5 space-y-1.5">
                         <div class="text-[11px] font-semibold text-dark-textMuted flex items-center justify-between">
-                            <span>📊 Puan Kırılımı (Explainable Scoring)</span>
+                            <span>Puan dağılımı</span>
                         </div>
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="modal-breakdown-grid"></div>
                     </div>
@@ -450,14 +413,13 @@
                             <div id="modal-overlap" class="flex flex-wrap gap-1"></div>
                         </div>
                         <div>
-                            <div class="font-semibold text-amber-400 text-[11px] mb-1.5 flex items-center gap-1">
-                                <span>⚡</span> Eksik / İstenenler
+                            <div class="font-semibold text-amber-400 text-[11px] mb-1.5 flex items-center gap-1"> Eksik / İstenenler
                             </div>
                             <div id="modal-missing" class="flex flex-wrap gap-1"></div>
                         </div>
                         <div>
                             <div class="font-semibold text-rose-400 text-[11px] mb-1.5 flex items-center gap-1">
-                                <span>⚠</span> Kırmızı Bayraklar
+                                <span>⚠</span> Dikkat edilecekler
                             </div>
                             <div id="modal-flags" class="flex flex-wrap gap-1"></div>
                         </div>
@@ -468,8 +430,7 @@
                 <div id="modal-tracking-panel" class="p-4 rounded-xl bg-dark-card border border-dark-border space-y-3">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2 font-semibold text-dark-textHeading text-sm">
-                            <span>🛡️</span>
-                            <span>Güvenli Takip &amp; Notlar (İnsan Onaylı)</span>
+                            <span>Başvuru takibi ve notlar</span>
                         </div>
                         <div class="flex items-center gap-2 text-[11px]">
                             <span id="modal-applied-at" class="hidden px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono"></span>
@@ -505,9 +466,8 @@
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <span class="text-[10px] text-dark-textMuted">Otomatik başvuru veya mesaj gönderimi yapılmaz; tüm adımlar insan onaylıdır.</span>
+                        <span class="text-[10px] text-dark-textMuted">Durum değişiklikleri başvuru yapmaz veya mesaj göndermez.</span>
                         <button type="button" id="modal-save-tracking-btn" onclick="saveJobTracking()" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5 whitespace-nowrap">
-                            <span>💾</span>
                             <span>Takibi Kaydet</span>
                         </button>
                     </div>
@@ -519,17 +479,15 @@
                     <!-- Header with Tabs and Actions -->
                     <div class="flex items-center justify-between gap-3 border-b border-dark-border/80 pb-3 flex-wrap">
                         <div class="flex items-center gap-2">
-                            <span class="text-base">✨</span>
                             <span class="font-bold text-sm text-dark-textHeading">İlana Özel ATS & Başvuru Kiti</span>
                             <span id="tailor-cache-badge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">✓ Önbellekten</span>
                         </div>
                         
                         <div class="flex items-center gap-2">
                             <button onclick="refreshActiveKit()" class="px-2.5 py-1 rounded text-[11px] font-medium bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition" title="Yeniden yapay zeka ile üret">
-                                🔄 Yeniden Üret
+                                Yeniden Üret
                             </button>
                             <button id="tailor-copy-active-btn" onclick="copyActiveTailorTab()" class="px-3 py-1 rounded text-[11px] font-bold bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500 hover:text-black border border-cyan-500/30 transition flex items-center gap-1">
-                                <span>📋</span>
                                 <span id="tailor-copy-label">Kopyala</span>
                             </button>
                         </div>
@@ -537,7 +495,7 @@
 
                     <!-- Unowned Tech Warning Banner -->
                     <div id="tailor-warning-banner" class="hidden p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
-                        <span class="text-base">⚠️</span>
+                        <span class="text-base">⚠</span>
                         <div class="space-y-1">
                             <span class="font-bold">Manuel İnceleme Gerekli:</span>
                             <div id="tailor-warning-text" class="text-[11px] text-amber-200/90 leading-relaxed"></div>
@@ -547,19 +505,19 @@
                     <!-- Tabs Nav -->
                     <div class="flex items-center gap-2 border-b border-dark-border/60 pb-1 text-xs overflow-x-auto">
                         <button id="tab-btn-letter" onclick="switchTailorTab('letter')" class="px-3 py-1.5 rounded-lg font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition whitespace-nowrap">
-                            📄 Ön Yazı (Cover Letter)
+                            Ön Yazı (Cover Letter)
                         </button>
                         <button id="tab-btn-cv" onclick="switchTailorTab('cv')" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-dark-text transition whitespace-nowrap">
-                            🎯 Optimize CV Maddeleri
+                            Optimize CV Maddeleri
                         </button>
                         <button id="tab-btn-keywords" onclick="switchTailorTab('keywords')" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-dark-text transition whitespace-nowrap">
-                            🔑 ATS Kelimeleri & Beceriler
+                            ATS Kelimeleri & Beceriler
                         </button>
                         <button id="tab-btn-interview" onclick="openInterviewPrepTab()" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-purple-300 transition whitespace-nowrap flex items-center gap-1">
-                            <span>🎤 Mülakat Hazırlık (3 Teknik + 2 STAR)</span>
+                            <span>Mülakat Hazırlık (3 Teknik + 2 STAR)</span>
                         </button>
                         <button id="tab-btn-outreach" onclick="openOutreachTab()" class="px-3 py-1.5 rounded-lg font-medium text-dark-textMuted hover:text-emerald-300 transition whitespace-nowrap flex items-center gap-1">
-                            <span>✉️ Outreach</span>
+                            <span>Outreach</span>
                         </button>
                     </div>
 
@@ -575,7 +533,6 @@
                     <!-- AI Strategy (CoT) Card -->
                     <div id="tailor-fit-strategy-card" class="hidden p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-1">
                         <div class="font-semibold text-indigo-300 text-[11px] flex items-center gap-1.5">
-                            <span>🧠</span>
                             <span>AI Strateji (CoT)</span>
                         </div>
                         <div id="tailor-fit-strategy-text" class="text-xs text-slate-200 leading-relaxed whitespace-pre-line"></div>
@@ -592,22 +549,19 @@
                     <!-- Content: Tab 2 (CV Bullets & Summary) -->
                     <div id="tailor-content-cv" class="hidden space-y-3">
                         <div>
-                            <div class="font-semibold text-cyan-400 text-[11px] mb-1 flex items-center gap-1">
-                                <span>📌</span> İlana Özel Profesyonel Özet (Targeted Summary)
+                            <div class="font-semibold text-cyan-400 text-[11px] mb-1 flex items-center gap-1"> İlana Özel Profesyonel Özet (Targeted Summary)
                             </div>
                             <div id="tailor-cv-summary" class="p-3 rounded-lg bg-black/30 border border-dark-border text-xs text-slate-200 select-all leading-relaxed"></div>
                         </div>
 
                         <div>
-                            <div class="font-semibold text-emerald-400 text-[11px] mb-1 flex items-center gap-1">
-                                <span>⚡</span> İş Deneyimi Maddeleri (İlana Göre Vurgulandı)
+                            <div class="font-semibold text-emerald-400 text-[11px] mb-1 flex items-center gap-1"> İş Deneyimi Maddeleri (İlana Göre Vurgulandı)
                             </div>
                             <ul id="tailor-cv-experience" class="list-disc list-inside space-y-1.5 p-3 rounded-lg bg-black/30 border border-dark-border text-xs text-slate-200 select-all leading-normal"></ul>
                         </div>
 
                         <div>
-                            <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1">
-                                <span>🚀</span> Proje Başarı Maddeleri (İlana Göre Vurgulandı)
+                            <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1"> Proje Başarı Maddeleri (İlana Göre Vurgulandı)
                             </div>
                             <ul id="tailor-cv-projects" class="list-disc list-inside space-y-1.5 p-3 rounded-lg bg-black/30 border border-dark-border text-xs text-slate-200 select-all leading-normal"></ul>
                         </div>
@@ -616,14 +570,12 @@
                     <!-- Content: Tab 3 (ATS Keywords) -->
                     <div id="tailor-content-keywords" class="hidden space-y-3">
                         <div>
-                            <div class="font-semibold text-amber-400 text-[11px] mb-1.5 flex items-center gap-1">
-                                <span>🔑</span> İlanda Geçen & CV'ye Yedirilen ATS Anahtar Kelimeleri
+                            <div class="font-semibold text-amber-400 text-[11px] mb-1.5 flex items-center gap-1"> İlanda Geçen & CV'ye Yedirilen ATS Anahtar Kelimeleri
                             </div>
                             <div id="tailor-keywords-list" class="flex flex-wrap gap-1.5"></div>
                         </div>
                         <div>
-                            <div class="font-semibold text-cyan-400 text-[11px] mb-1.5 flex items-center gap-1">
-                                <span>💡</span> Bu İlan İçin Öne Çıkarılacak Yetkinlikler (Skills Highlight)
+                            <div class="font-semibold text-cyan-400 text-[11px] mb-1.5 flex items-center gap-1"> Bu İlan İçin Öne Çıkarılacak Yetkinlikler (Skills Highlight)
                             </div>
                             <div id="tailor-skills-list" class="flex flex-wrap gap-1.5"></div>
                         </div>
@@ -632,15 +584,13 @@
                     <!-- Content: Tab 4 (Interview Prep Kit) -->
                     <div id="tailor-content-interview" class="hidden space-y-4 max-h-96 overflow-y-auto pr-1">
                         <div>
-                            <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1">
-                                <span>🎯</span> Mülakat & Teknik Odak Özeti (Role Focus)
+                            <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1"> Mülakat & Teknik Odak Özeti (Role Focus)
                             </div>
                             <div id="interview-role-focus" class="p-3 rounded-lg bg-purple-500/10 border border-purple-500/30 text-xs text-slate-200 leading-relaxed"></div>
                         </div>
 
                         <div>
-                            <div class="font-semibold text-cyan-400 text-[11px] mb-2 flex items-center gap-1">
-                                <span>💻</span> Beklenen 3 Teknik Mülakat Sorusu & Cevap Stratejisi
+                            <div class="font-semibold text-cyan-400 text-[11px] mb-2 flex items-center gap-1"> Beklenen 3 Teknik Mülakat Sorusu & Cevap Stratejisi
                             </div>
                             <div id="interview-technical-list" class="space-y-2.5"></div>
                         </div>
@@ -663,7 +613,7 @@
                     <!-- Content: Tab 5 (Cold Outreach) -->
                     <div id="tailor-content-outreach" class="hidden space-y-3.5 max-h-96 overflow-y-auto pr-1">
                         <div id="outreach-warning-banner" class="hidden p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
-                            <span class="text-base">⚠️</span>
+                            <span class="text-base">⚠</span>
                             <div class="space-y-1">
                                 <span class="font-bold">Outreach Uyarısı:</span>
                                 <div id="outreach-warning-text" class="text-[11px] text-amber-200/90 leading-relaxed"></div>
@@ -672,14 +622,12 @@
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1">
-                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1">
-                                    <span>🎯</span> Hedef Kişi (Target Persona)
+                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1"> Hedef Kişi (Target Persona)
                                 </div>
                                 <div id="outreach-target-persona" class="text-xs text-slate-200 leading-relaxed"></div>
                             </div>
                             <div class="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-1">
-                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1">
-                                    <span>🪝</span> Ana Kanca (Key Hook)
+                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1"> Ana Kanca (Key Hook)
                                 </div>
                                 <div id="outreach-key-hook" class="text-xs text-slate-200 leading-relaxed"></div>
                             </div>
@@ -687,12 +635,11 @@
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
                             <div class="flex items-center justify-between gap-2">
-                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1.5">
-                                    <span>🔗</span> LinkedIn Bağlantı Notu (Connection Note)
+                                <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1.5"> LinkedIn Bağlantı Notu (Connection Note)
                                     <span id="outreach-note-counter" class="px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400">0 / 300</span>
                                 </div>
                                 <button onclick="copyOutreachField('note', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
-                                    📋 Kopyala
+                                    Kopyala
                                 </button>
                             </div>
                             <textarea id="outreach-linkedin-note" rows="3" maxlength="500" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="LinkedIn bağlantı notu..."></textarea>
@@ -700,11 +647,10 @@
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
                             <div class="flex items-center justify-between gap-2">
-                                <div class="font-semibold text-indigo-400 text-[11px] flex items-center gap-1">
-                                    <span>💬</span> LinkedIn DM
+                                <div class="font-semibold text-indigo-400 text-[11px] flex items-center gap-1"> LinkedIn DM
                                 </div>
                                 <button onclick="copyOutreachField('dm', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
-                                    📋 Kopyala
+                                    Kopyala
                                 </button>
                             </div>
                             <textarea id="outreach-linkedin-dm" rows="4" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="LinkedIn DM taslağı..."></textarea>
@@ -712,11 +658,10 @@
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
                             <div class="flex items-center justify-between gap-2">
-                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1">
-                                    <span>📧</span> Cold Email
+                                <div class="font-semibold text-emerald-400 text-[11px] flex items-center gap-1"> Cold Email
                                 </div>
                                 <button onclick="copyOutreachField('email', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
-                                    📋 Kopyala
+                                    Kopyala
                                 </button>
                             </div>
                             <div class="text-xs text-slate-300 bg-dark-surface/70 border border-dark-border rounded-lg px-2.5 py-1.5">
@@ -728,11 +673,10 @@
 
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
                             <div class="flex items-center justify-between gap-2">
-                                <div class="font-semibold text-amber-400 text-[11px] flex items-center gap-1">
-                                    <span>🔁</span> Takip Mesajı (Follow-up)
+                                <div class="font-semibold text-amber-400 text-[11px] flex items-center gap-1"> Takip Mesajı (Follow-up)
                                 </div>
                                 <button onclick="copyOutreachField('followup', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
-                                    📋 Kopyala
+                                    Kopyala
                                 </button>
                             </div>
                             <textarea id="outreach-follow-up" rows="3" class="w-full p-2.5 rounded-lg bg-dark-surface/60 border border-dark-border font-sans text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-400/60 resize-y transition" placeholder="Takip mesajı taslağı..."></textarea>
@@ -751,7 +695,7 @@
             <div class="p-4 border-t border-dark-border bg-dark-card/50 flex flex-wrap items-center justify-between gap-3">
                 <div class="flex items-center gap-2.5">
                     <button id="modal-delete-btn" class="px-3 py-2 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-500/10 border border-rose-500/20 transition">
-                        🗑️ Bu İlanı Sil
+                        Bu İlanı Sil
                     </button>
                     <!-- Status Selector inside Modal -->
                     <div class="flex items-center gap-1.5 text-xs">
@@ -760,7 +704,7 @@
                             <option value="new">Yeni</option>
                             <option value="applied">Başvurdum</option>
                             <option value="interview">Mülakat</option>
-                            <option value="offer">Teklif 🎉</option>
+                            <option value="offer">Teklif </option>
                             <option value="rejected">Reddedildi</option>
                             <option value="skipped">Geçildi</option>
                         </select>
@@ -768,20 +712,17 @@
                 </div>
                 <div class="flex items-center gap-2 flex-wrap">
                     <button id="modal-interview-btn" onclick="openInterviewPrepTab()" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 transition flex items-center gap-1.5">
-                        <span>🎤</span>
                         <span id="modal-interview-btn-text">Mülakat Kiti</span>
                     </button>
                     <button id="modal-outreach-btn" onclick="openOutreachTab()" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5">
-                        <span>✉️</span>
                         <span id="modal-outreach-btn-text">Outreach</span>
                     </button>
                     <button id="modal-tailor-btn" onclick="generateTailoredAssets()" class="px-4 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-black transition shadow-lg shadow-cyan-500/20 flex items-center gap-1.5">
-                        <span>✨</span>
                         <span id="modal-tailor-btn-text">ATS CV & Ön Yazı Üret</span>
                     </button>
                     <button onclick="closeDetailModal()" class="px-4 py-2 rounded-lg text-xs font-medium bg-dark-card border border-dark-border text-dark-text hover:text-white transition">Kapat</button>
                     <a id="modal-apply-link" href="#" target="_blank" rel="noopener noreferrer" class="px-5 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-black transition shadow-lg shadow-cyan-500/20 flex items-center gap-1.5">
-                        <span>İlana Git & Başvur</span>
+                        <span>İlana git</span>
                         <span>↗</span>
                     </a>
                 </div>
@@ -793,14 +734,14 @@
     <!-- ═════════════════════════════════════════════════════════════════════
          CONFIRMATION MODAL (Tümünü Temizle)
     ═════════════════════════════════════════════════════════════════════ -->
-    <div id="confirm-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div id="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="clear-title" aria-describedby="clear-warning" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
         <div class="bg-dark-surface border border-rose-500/30 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
             <div class="w-12 h-12 rounded-full bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 text-xl mx-auto">
-                🗑️
+                <svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></svg>
             </div>
             <div class="text-center space-y-1">
-                <h3 class="text-base font-bold text-dark-textHeading">Tüm İlanları Temizle?</h3>
-                <p class="text-xs text-dark-textMuted">Veritabanındaki tüm ilanlar kalıcı olarak silinecektir. Bu işlem geri alınamaz.</p>
+                <h3 id="clear-title" class="text-base font-bold text-dark-textHeading">Tüm ilanlar silinsin mi?</h3>
+                <p id="clear-warning" class="text-xs text-dark-textMuted">Veritabanındaki tüm ilanlar kalıcı olarak silinecektir. Bu işlem geri alınamaz.</p>
             </div>
             <div class="flex items-center justify-center gap-3 pt-2">
                 <button onclick="closeClearModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-dark-card border border-dark-border text-dark-text hover:text-white transition">Vazgeç</button>
@@ -812,11 +753,11 @@
     <!-- ═════════════════════════════════════════════════════════════════════
          TOAST CONTAINER
     ═════════════════════════════════════════════════════════════════════ -->
-    <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-2"></div>
+    <div id="toast-container" role="status" class="fixed bottom-6 right-6 z-50 flex flex-col gap-2"></div>
 
     <!-- ═════════════════════════════════════════════════════════════════════
          FRONTEND JAVASCRIPT LOGIC
     ═════════════════════════════════════════════════════════════════════ -->
-    <script src="app.js"></script>
+    <script src="app.js?v=3"></script>
 </body>
 </html>

@@ -3,16 +3,18 @@ const STATE = {
     rawJobs: [],        // All jobs fetched from API
     filteredJobs: [],   // After applying client-side category/search filters
     stats: null,
+    feedStatus: 'new',
+    boardStatus: '',
     viewMode: 'feed',   // 'feed' | 'kanban'
-    category: 'all',
+    categories: [],
     onlyRelevant: true, // Default: hide noise (< 5.0 or skip)
     search: '',
     kanbanCity: '',
     kanbanMinScore: 0,
     action: '',
-    status: '',
+    status: 'new',
     maxAgeHours: '',    // '' | '24' | '72' | '168'
-    sort: 'score',      // 'score' | 'fresh_score' | 'date'
+    sort: 'fresh_score',      // 'score' | 'fresh_score' | 'date'
     limit: 20,
     page: 1,
     selectedJob: null,
@@ -24,19 +26,19 @@ const STATE = {
 
 // ── Kanban Columns Configuration ──────────────────────────────────
 const KANBAN_COLUMNS = [
-    { id: 'new',       label: 'Yeni & Radar',      icon: '📥', color: 'border-cyan-500/30 text-cyan-300 bg-cyan-500/10' },
-    { id: 'applied',   label: 'Başvuruldu',        icon: '📨', color: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' },
-    { id: 'interview', label: 'Mülakat',           icon: '🎤', color: 'border-purple-500/30 text-purple-300 bg-purple-500/10' },
-    { id: 'offer',     label: 'Teklif',            icon: '🎉', color: 'border-amber-500/30 text-amber-300 bg-amber-500/10' },
-    { id: 'rejected',  label: 'Reddedildi',        icon: '❌', color: 'border-rose-500/30 text-rose-300 bg-rose-500/10' },
-    { id: 'skipped',   label: 'Atlandı / Arşiv',   icon: '⏭',  color: 'border-slate-600/40 text-slate-400 bg-slate-800/40' }
+    { id: 'new',       label: 'Yeni',      color: 'border-cyan-500/30 text-cyan-300 bg-cyan-500/10' },
+    { id: 'applied',   label: 'Başvuruldu',        color: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' },
+    { id: 'interview', label: 'Mülakat',           color: 'border-purple-500/30 text-purple-300 bg-purple-500/10' },
+    { id: 'offer',     label: 'Teklif',            color: 'border-amber-500/30 text-amber-300 bg-amber-500/10' },
+    { id: 'rejected',  label: 'Reddedildi',        color: 'border-rose-500/30 text-rose-300 bg-rose-500/10' },
+    { id: 'skipped',   label: 'Atlandı / Arşiv',   color: 'border-slate-600/40 text-slate-400 bg-slate-800/40' }
 ]
 
 const STATUS_LABELS = {
-    new:       'Yeni & Radar',
+    new:       'Yeni',
     applied:   'Başvuruldu',
     interview: 'Mülakat',
-    offer:     'Teklif 🎉',
+    offer:     'Teklif ',
     rejected:  'Reddedildi',
     skipped:   'Atlandı'
 }
@@ -50,10 +52,10 @@ const SOURCE_META = {
     smartrecruiters: { label: 'SmartRecruiters',  badge: 'bg-purple-500/15 text-purple-300 border-purple-500/30' },
     ashby:           { label: 'Ashby ATS',        badge: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
     techcareer:      { label: 'techcareer.net',   badge: 'bg-pink-500/15 text-pink-300 border-pink-500/30' },
-    coderspace:      { label: 'Coderspace 🚀',    badge: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+    coderspace:      { label: 'Coderspace ',    badge: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
     kariyer_net:     { label: 'Kariyer.net',      badge: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30' },
     arbeitnow:       { label: 'Arbeitnow EU',     badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' },
-    eurocontrol:     { label: 'EUROCONTROL ✈️',   badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40' }
+    eurocontrol:     { label: 'EUROCONTROL ',   badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40' }
 }
 
 // ── API Helpers ───────────────────────────────────────────────────
@@ -127,6 +129,9 @@ const API = {
 
 // ── Initialization ────────────────────────────────────────────────
 let isLoadingJobs = false
+// Ignore list snapshots started before a successful write.
+let jobsRevision = 0
+const pendingStatuses = new Set()
 
 document.addEventListener('DOMContentLoaded', () => {
     const outreachNoteEl = document.getElementById('outreach-linkedin-note')
@@ -135,32 +140,57 @@ document.addEventListener('DOMContentLoaded', () => {
             updateOutreachNoteCounter(e.target.value)
         })
     }
+    const menu = document.getElementById('job-menu')
+    document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.open = false })
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') menu.open = false })
+    const narrow = window.matchMedia('(max-width: 760px)')
+    const syncSidebar = () => { document.getElementById('job-filters').open = !narrow.matches }
+    narrow.addEventListener('change', syncSidebar)
+    syncSidebar()
+    restoreFilters()
+    syncControls()
     load(true)
-    // Auto refresh stats every 30 seconds (skip when tab hidden, busy, or dragging)
-    setInterval(() => {
-        if (document.hidden || isLoadingJobs || draggedJobId) return
-        load(false)
-    }, 30000)
+
+    // Lightweight stats checks, plus full reconciliation for edits that do not affect stats.
+    let polling = false
+    let checks = 0
+    async function poll() {
+        if (document.hidden || isLoadingJobs || draggedJobId || polling) return
+        polling = true
+        try {
+            if (++checks >= 4 || JSON.stringify(await API.getStats()) !== JSON.stringify(STATE.stats)) {
+                if (document.hidden || isLoadingJobs || draggedJobId) return
+                checks = 0
+                await load(false)
+            }
+        } catch {
+            if (!document.hidden && !draggedJobId) await load(false)
+        } finally {
+            polling = false
+        }
+    }
+    setInterval(poll, 30000)
+    document.addEventListener('visibilitychange', poll)
 })
 
 async function load(showLoading = false) {
     if (isLoadingJobs) return
     isLoadingJobs = true
+    const revision = jobsRevision
     try {
-        if (showLoading) renderLoadingState()
+        if (showLoading && STATE.viewMode === 'feed' && !STATE.rawJobs.length) renderLoadingState()
         
         const [jobsRes, statsRes] = await Promise.all([
             API.getJobs(),
             API.getStats()
         ])
 
-        if (!showLoading && draggedJobId) return
+        if (revision !== jobsRevision || (!showLoading && draggedJobId)) return
 
         STATE.rawJobs = jobsRes.jobs || []
         STATE.stats = statsRes
         
         updateStatsNavbar()
-        updateCategoryCounts()
         applyFilters(showLoading)
     } catch (err) {
         console.error('Veri yüklenemedi:', err)
@@ -217,37 +247,65 @@ function passesRelevantFilter(j) {
     return (j.match_score || 0) >= 5.0 && (j.ai_action || '').toLowerCase() !== 'skip'
 }
 
-function updateCategoryCounts() {
-    const all = STATE.onlyRelevant
-        ? STATE.rawJobs.filter(passesRelevantFilter)
-        : STATE.rawJobs
-    const count = {
-        all: all.length,
-        top: all.filter(j => (j.match_score || 0) >= 7.5).length,
-        junior: all.filter(isJuniorJob).length,
-        backend: all.filter(isBackendJob).length,
-        devops: all.filter(isDevopsJob).length,
-        data: all.filter(isDataJob).length,
-        tr: all.filter(isTurkeyJob).length,
-        eu: all.filter(isEuropeJob).length,
-        ats: all.filter(isAtsJob).length
-    }
+const filterGroups = [
+    { top: j => (j.match_score || 0) >= 7.5 },
+    { junior: isJuniorJob },
+    { backend: isBackendJob, devops: isDevopsJob, data: isDataJob },
+    { tr: isTurkeyJob, eu: isEuropeJob },
+    { ats: isAtsJob }
+]
+const filterKeys = filterGroups.flatMap(group => Object.keys(group))
+const selectIds = { action:'action-filter', status:'status-filter', maxAgeHours:'age-filter', sort:'sort-select' }
+const preferenceKey = 'job-hunter.filters.v1'
 
-    document.getElementById('count-all').textContent = count.all
-    document.getElementById('count-top').textContent = count.top
-    const jrEl = document.getElementById('count-junior')
-    if (jrEl) jrEl.textContent = count.junior
-    document.getElementById('count-backend').textContent = count.backend
-    document.getElementById('count-devops').textContent = count.devops
-    document.getElementById('count-data').textContent = count.data
-    document.getElementById('count-tr').textContent = count.tr
-    document.getElementById('count-eu').textContent = count.eu
-    document.getElementById('count-ats').textContent = count.ats
+function restoreFilters() {
+    try {
+        const prefs = JSON.parse(localStorage.getItem(preferenceKey))
+        if (!prefs) return
+        STATE.categories = filterKeys.filter(key => Array.isArray(prefs.categories) && prefs.categories.includes(key))
+        if (typeof prefs.onlyRelevant === 'boolean') STATE.onlyRelevant = prefs.onlyRelevant
+        for (const [key, id] of Object.entries(selectIds)) {
+            if ([...document.getElementById(id).options].some(opt => opt.value === prefs[key])) STATE[key] = prefs[key]
+        }
+    } catch { /* Browser storage may be unavailable. */ }
+}
+
+function syncControls() {
+    const board = STATE.viewMode === 'kanban'
+    const status = board ? STATE.feedStatus : STATE.status
+    const { categories, onlyRelevant, action, maxAgeHours, sort } = STATE
+    try {
+        localStorage.setItem(preferenceKey, JSON.stringify({ categories, onlyRelevant, action, status, maxAgeHours, sort }))
+    } catch { /* Keep the filters usable for this session. */ }
+    for (const [key, id] of Object.entries(selectIds)) document.getElementById(id).value = STATE[key]
+    document.getElementById('relevance-btn').setAttribute('aria-pressed', String(onlyRelevant))
+    document.querySelectorAll('[data-cat]').forEach(btn => btn.setAttribute('aria-pressed', String(categories.includes(btn.dataset.cat))))
+    const count = categories.length + [!onlyRelevant, STATE.status !== (board ? "" : "new"), action, maxAgeHours, board && STATE.kanbanCity, board && STATE.kanbanMinScore].filter(Boolean).length
+    document.getElementById('filter-indicator').textContent = count ? '(' + count + ')' : ''
+    document.getElementById('view-title').textContent = board ? 'Takip panosu' : STATE.status === 'new' ? 'Yeni ilanlar' : 'İlanlar'
+}
+
+// OR within each group, AND across groups. Each count excludes its own group.
+function filterByCategories(jobs) {
+    const counts = Object.fromEntries(filterKeys.map(key => [key, 0]))
+    const selected = filterGroups.map(group => STATE.categories.filter(key => Object.hasOwn(group, key)))
+    const filtered = jobs.filter(job => {
+        const matches = filterGroups.map(group => Object.keys(group).filter(key => group[key](job)))
+        const failed = selected.map((keys,i) => keys.length && !keys.some(key => matches[i].includes(key)))
+        const misses = failed.filter(Boolean).length
+        if (misses > 1) return false
+        matches.forEach((keys,i) => {
+            if (!misses || failed[i]) keys.forEach(key => counts[key]++)
+        })
+        return misses === 0
+    })
+    for (const key of filterKeys) document.getElementById('count-' + key).textContent = counts[key]
+    return filtered
 }
 
 // Category Classification Helpers
 function isJuniorJob(j) {
-    const t = (j.title || '').toLowerCase()
+    const t = lowerText(j.title)
     const d = (j.description || '').toLowerCase().slice(0, 1800)
     const titleSignals = ['junior', 'graduate', 'new grad', 'entry level', 'entry-level', 'associate', 'trainee', 'yeni mezun', 'genç yetenek', 'mt programı', 'uzman yardımcısı', 'jr.', 'jr ', 'young graduate']
     if (titleSignals.some(s => t.includes(s))) return true
@@ -267,37 +325,44 @@ function hasWord(text, words) {
 }
 
 function isBackendJob(j) {
-    const t = (j.title || '').toLowerCase()
+    const t = lowerText(j.title)
     const rf = (j.role_family || '').toLowerCase()
     if (isDevopsJob(j) || isDataJob(j)) return false
     return hasWord(t, ['backend', 'back-end', 'software', 'developer', 'engineer', 'golang', 'go developer', 'go engineer', 'java', 'python', 'yazılım', 'geliştirici', 'mühendisi']) || rf === 'primary'
 }
 
 function isDevopsJob(j) {
-    const t = (j.title || '').toLowerCase()
+    const t = lowerText(j.title)
     return hasWord(t, ['devops', 'cloud', 'platform', 'sre', 'site reliability', 'infrastructure', 'kubernetes', 'ci/cd', 'system engineer', 'systems engineer', 'sysadmin'])
 }
 
 function isDataJob(j) {
-    const t = (j.title || '').toLowerCase()
+    const t = lowerText(j.title)
     const rf = (j.role_family || '').toLowerCase()
     return hasWord(t, ['data', 'analyst', 'analytics', 'scientist', 'machine learning', 'ml', 'mlops', 'ai', 'artificial intelligence', 'veri', 'yapay zeka', 'analist', 'analisti', 'bi', 'business intelligence']) || rf === 'secondary'
 }
 
+function lowerText(value) {
+    // English casing for technology names, Turkish dotted capital İ for locations.
+    return (value || '').toLowerCase().replace(/\u0307/g, '')
+}
+
 function isTurkeyJob(j) {
-    const loc = (j.location || '').toLowerCase()
-    const src = (j.source || '').toLowerCase()
-    const comp = (j.company || '').toLowerCase()
-    return src === 'techcareer' || src === 'coderspace' || src === 'kariyer_net' ||
-           loc.includes('istanbul') || loc.includes('i̇stanbul') || loc.includes('turkey') || loc.includes('türkiye') || loc.includes('ankara') || loc.includes('izmir') || loc.includes('bursa') || loc.includes('kocaeli') ||
-           comp.includes('peak games') || comp.includes('trendyol') || comp.includes('commencis') || comp.includes('iyzico')
+    const loc = lowerText(j.location).trim()
+    if (hasWord(loc, ['istanbul', 'turkey', 'türkiye', 'turkiye', 'tr', 'ankara', 'izmir', 'bursa', 'kocaeli', 'hatay', 'antalya', 'eskişehir', 'gebze'])) return true
+    // Company and source are hints only when no explicit location is available.
+    if (loc && !['remote', 'hybrid', 'uzaktan', 'hibrit'].includes(loc)) return false
+    const src = lowerText(j.source)
+    const comp = lowerText(j.company)
+    return ['techcareer', 'coderspace', 'kariyer_net'].includes(src) ||
+           ['peak games', 'trendyol', 'commencis', 'iyzico'].some(name => comp.includes(name))
 }
 
 function isEuropeJob(j) {
-    const loc = (j.location || '').toLowerCase()
+    const loc = lowerText(j.location)
     const src = (j.source || '').toLowerCase()
     if (isTurkeyJob(j)) return false
-    return src === 'arbeitnow' || src === 'eurocontrol' ||
+    return src === 'arbeitnow' || src === 'eurocontrol' || isGermanyLocation(loc) ||
            hasWord(loc, ['brussels', 'brussel', 'bruxelles', 'belgium', 'belgië', 'belgie', 'belgique', 'antwerp', 'antwerpen', 'ghent', 'gent', 'leuven', 'zaventem', 'mechelen', 'luxembourg', 'netherlands', 'amsterdam', 'rotterdam', 'eindhoven', 'utrecht', 'germany', 'deutschland', 'berlin', 'munich', 'münchen', 'hamburg', 'frankfurt', 'denmark', 'copenhagen', 'københavn', 'kobenhavn', 'aarhus', 'switzerland', 'zurich', 'zürich', 'geneva', 'london', 'united kingdom', 'uk', 'austria', 'vienna', 'dublin', 'ireland', 'stockholm', 'warsaw', 'paris', 'madrid', 'barcelona', 'lisbon', 'milan', 'helsinki', 'oslo', 'prague', 'cluj', 'europe', 'emea', 'nl', 'dk', 'ch'])
 }
 
@@ -308,16 +373,6 @@ function isAtsJob(j) {
 
 function toggleOnlyRelevant() {
     STATE.onlyRelevant = !STATE.onlyRelevant
-    const btn = document.getElementById('relevance-btn')
-    const ind = document.getElementById('relevance-indicator')
-    if (STATE.onlyRelevant) {
-        btn.className = "flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold text-xs transition shadow-sm hover:bg-emerald-500/25"
-        ind.textContent = "✓"
-    } else {
-        btn.className = "flex items-center gap-1.5 px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-dark-textMuted font-medium text-xs transition hover:text-dark-text"
-        ind.textContent = "○"
-    }
-    updateCategoryCounts()
     applyFilters()
 }
 
@@ -330,36 +385,17 @@ function applyFilters(resetPage = true) {
         list = list.filter(passesRelevantFilter)
     }
 
-    // 1. Category Filter
-    if (STATE.category === 'top') {
-        list = list.filter(j => (j.match_score || 0) >= 7.5)
-    } else if (STATE.category === 'junior') {
-        list = list.filter(isJuniorJob)
-    } else if (STATE.category === 'backend') {
-        list = list.filter(isBackendJob)
-    } else if (STATE.category === 'devops') {
-        list = list.filter(isDevopsJob)
-    } else if (STATE.category === 'data') {
-        list = list.filter(isDataJob)
-    } else if (STATE.category === 'tr') {
-        list = list.filter(isTurkeyJob)
-    } else if (STATE.category === 'eu') {
-        list = list.filter(isEuropeJob)
-    } else if (STATE.category === 'ats') {
-        list = list.filter(isAtsJob)
-    }
-
     // 2. Search Filter (title, company, location, source, skills, missing skills, description)
     if (STATE.search.trim()) {
-        const q = STATE.search.toLowerCase().trim()
+        const q = lowerText(STATE.search).trim()
         list = list.filter(j => 
-            (j.title || '').toLowerCase().includes(q) ||
-            (j.company || '').toLowerCase().includes(q) ||
-            (j.location || '').toLowerCase().includes(q) ||
-            (j.source || '').toLowerCase().includes(q) ||
-            (j.skill_overlap || []).some(s => s.toLowerCase().includes(q)) ||
-            (j.missing_skills || []).some(s => s.toLowerCase().includes(q)) ||
-            (j.description || '').toLowerCase().includes(q)
+            lowerText(j.title).includes(q) ||
+            lowerText(j.company).includes(q) ||
+            lowerText(j.location).includes(q) ||
+            lowerText(j.source).includes(q) ||
+            (j.skill_overlap || []).some(s => lowerText(s).includes(q)) ||
+            (j.missing_skills || []).some(s => lowerText(s).includes(q)) ||
+            lowerText(j.description).includes(q)
         )
     }
 
@@ -380,7 +416,7 @@ function applyFilters(resetPage = true) {
 
     // 4. Status Filter
     if (STATE.status) {
-        list = list.filter(j => (j.status || '').toLowerCase() === STATE.status.toLowerCase())
+        list = list.filter(j => (j.status || 'new').toLowerCase() === STATE.status.toLowerCase())
     }
 
     // 4b. Age / Freshness Filter
@@ -392,6 +428,8 @@ function applyFilters(resetPage = true) {
             return d !== null && d.getTime() >= cutoffMs
         })
     }
+
+    list = filterByCategories(list)
 
     // 5. Sorting
     if (STATE.sort === 'score') {
@@ -417,7 +455,7 @@ function applyFilters(resetPage = true) {
     }
 
     STATE.filteredJobs = list
-    updateFilterIndicator()
+    syncControls()
     const maxPage = Math.max(1, Math.ceil(list.length / STATE.limit))
     if (resetPage || STATE.page > maxPage) {
         STATE.page = 1
@@ -431,29 +469,18 @@ function applyFilters(resetPage = true) {
 
 // ── View Mode Switching ───────────────────────────────────────────
 function setViewMode(mode) {
-    const btnFeed = document.getElementById('btn-view-feed')
-    const btnKanban = document.getElementById('btn-view-kanban')
-    const feedCont = document.getElementById('jobs-container')
-    const kanbanCont = document.getElementById('kanban-container')
-    const pagination = document.getElementById('pagination')
-
+    if (mode === STATE.viewMode) return
+    const board = mode === 'kanban'
+    if (board) STATE.feedStatus = STATE.status
+    else STATE.boardStatus = STATE.status
+    STATE.status = board ? (STATE.boardStatus ?? '') : STATE.feedStatus
     STATE.viewMode = mode
-    updateCategoryCounts()
-    if (mode === 'kanban') {
-        btnKanban.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-        btnFeed.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-dark-text hover:text-white transition"
-        feedCont.classList.add('hidden')
-        kanbanCont.classList.remove('hidden')
-        pagination.classList.add('hidden')
-        applyFilters(false)
-    } else {
-        btnFeed.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-        btnKanban.className = "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-dark-text hover:text-white transition"
-        kanbanCont.classList.add('hidden')
-        feedCont.classList.remove('hidden')
-        pagination.classList.remove('hidden')
-        applyFilters(false)
-    }
+    document.getElementById('btn-view-feed').setAttribute('aria-pressed', String(!board))
+    document.getElementById('btn-view-kanban').setAttribute('aria-pressed', String(board))
+    document.getElementById('kanban-container').classList.toggle('hidden', !board)
+    document.getElementById('jobs-container').classList.toggle('hidden', board)
+    document.getElementById('pagination').classList.toggle('hidden', board)
+    applyFilters(false)
 }
 
 // ── Render Jobs Feed ──────────────────────────────────────────────
@@ -462,12 +489,11 @@ function renderJobs() {
     const countEl = document.getElementById('results-count')
     const total = STATE.filteredJobs.length
 
-    countEl.innerHTML = `<span class="font-semibold text-dark-textHeading">${total}</span> ilan gösteriliyor`
+    countEl.textContent = total
 
     if (total === 0) {
         container.className = "col-span-2 text-center py-16 bg-dark-surface/30 rounded-2xl border border-dark-border"
         container.innerHTML = `
-            <div class="text-4xl mb-3">📭</div>
             <div class="text-sm font-semibold text-dark-textHeading mb-1">Eşleşen ilan bulunamadı</div>
             <p class="text-xs text-dark-textMuted max-w-sm mx-auto mb-4">Seçili kategoride veya arama filtresinde herhangi bir ilan yer almıyor.</p>
             <button onclick="resetFilters()" class="px-3 py-1.5 rounded-lg text-xs bg-dark-card border border-dark-border text-cyan-400 hover:border-cyan-400 transition">Filtreleri Sıfırla</button>
@@ -476,7 +502,7 @@ function renderJobs() {
         return
     }
 
-    container.className = "grid grid-cols-1 lg:grid-cols-2 gap-4"
+    container.className = "j-grid"
 
     const totalPages = Math.max(1, Math.ceil(total / STATE.limit))
     if (STATE.page > totalPages) STATE.page = totalPages
@@ -489,103 +515,59 @@ function renderJobs() {
 }
 
 // ── Single Job Card HTML ──────────────────────────────────────────
+const companyPalette = [
+    ['#c7bcff', '#30294b'], ['#9bd8e4', '#1d3642'],
+    ['#f1c69c', '#3c2e26'], ['#abbff6', '#233252'], ['#a8dcca', '#1b3735']
+]
+
 function renderJobCard(j) {
-    const meta = SOURCE_META[j.source] || { label: j.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
-    const score = j.match_score || 0
-    const scoreColor = getScoreStyle(score)
-    const locInfo = formatLocationBadge(j.location)
-    const safeId = safeJsId(j.id)
-
-    const overlapTags = (j.skill_overlap || []).slice(0, 4)
-    const missingTags = (j.missing_skills || []).slice(0, 2)
-    const redFlags = (j.red_flags || []).slice(0, 1)
-    const statusBadge = getStatusBadge(j.status)
-    const freshnessBadge = formatFreshnessBadge(j)
-    const trackingBadges = renderTrackingBadges(j, false)
-
+    const id = safeJsId(j.id)
+    const company = (j.company || '').trim() || 'Şirket belirtilmedi'
+    const initial = [...company][0].toLocaleUpperCase('tr-TR')
+    const [ink, bg] = companyPalette[initial.codePointAt(0) % companyPalette.length]
+    const score = Number(j.match_score) || 0
+    const scoreColor = score >= 7.5 ? '#69ddbd' : score >= 5 ? '#b6abff' : '#b6c0d3'
+    const meta = SOURCE_META[j.source]?.label || j.source || ''
+    const date = getEffectiveDate(j)
+    const age = date ? formatRelativeAge(Math.max(0, Date.now() - date.getTime()) / 3600000) : ''
+    const tracking = renderTrackingBadges(j)
+    const skills = (j.skill_overlap || []).slice(0, 4).map(s => `<span>${escapeHtml(s)}</span>`)
+    if (j.missing_skills?.length) skills.push(`<span class="j-warn" title="${escapeHtml(j.missing_skills.join(', '))}">${j.missing_skills.length} eksik</span>`)
+    const status = j.status || 'new'
+    const newJob = status === 'new'
+    const next = {new: 'applied', applied: 'interview', interview: 'offer'}[status]
+    const action = {new: 'Başvurdum', applied: 'Mülakat', interview: 'Teklif'}[status]
+    const flags = j.red_flags || []
     return `
-    <div id="card-${safeId}" class="job-card bg-dark-surface border border-dark-border rounded-xl p-4 flex flex-col justify-between gap-3 relative">
-        <div class="space-y-2">
-            <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
-                    <span class="px-2 py-0.5 rounded text-[10px] font-medium bg-dark-card text-dark-textMuted border border-dark-border">${escapeHtml(locInfo)}</span>
-                    ${freshnessBadge}
-                    ${statusBadge}
-                    ${trackingBadges}
-                </div>
-                <div class="flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono font-bold text-xs ${scoreColor}">
-                    <span>⚡</span>
-                    <span>${score.toFixed(1)}</span>
-                </div>
-            </div>
-
-            <div class="cursor-pointer group" onclick="openDetailModal('${safeId}')">
-                <div class="text-xs font-semibold text-cyan-400 mb-0.5 flex items-center gap-1">
-                    <span>${escapeHtml(j.company)}</span>
-                </div>
-                <h3 class="text-sm font-bold text-dark-textHeading group-hover:text-cyan-300 transition line-clamp-2">
-                    ${escapeHtml(j.title)}
-                </h3>
-            </div>
-
-            ${j.ai_reasoning ? `
-            <div class="p-2.5 rounded-lg bg-dark-card/60 border border-dark-border/80 text-[11px] text-dark-textMuted italic flex items-start gap-2">
-                <span class="text-cyan-400 font-bold text-xs">“</span>
-                <p class="line-clamp-2">${escapeHtml(j.ai_reasoning)}</p>
-            </div>` : ''}
-
-            <div class="flex flex-wrap gap-1 pt-1">
-                ${overlapTags.map(s => `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">✓ ${escapeHtml(s)}</span>`).join('')}
-                ${missingTags.map(s => `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">⚡ ${escapeHtml(s)}</span>`).join('')}
-                ${redFlags.map(s => `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">⚠ ${escapeHtml(s)}</span>`).join('')}
-            </div>
+    <article class="j-card" id="card-${id}">
+        <div class="j-flex j-card-head">
+            <div class="j-company" style="color:${ink};background:${bg}" aria-hidden="true">${escapeHtml(initial)}</div>
+            <button class="j-title" onclick="openDetailModal('${id}')" title="${escapeHtml(j.title)}">
+                <strong>${escapeHtml(j.title)}</strong>
+                <span class="j-truncate">${escapeHtml(company)}</span>
+            </button>
+            <span class="j-score" style="color:${scoreColor};--score:${Math.min(100,Math.max(0,score*10))}%" title="Eşleşme skoru · 10 üzerinden ${score.toFixed(1)}" aria-label="Eşleşme skoru ${score.toFixed(1)} / 10">${score.toFixed(1)}</span>
         </div>
-
-        <div class="pt-3 border-t border-dark-border flex items-center justify-between gap-2 mt-1">
-            <div class="flex items-center gap-1.5 flex-wrap">
-                <select onchange="updateJobStatus('${safeId}', this.value)" class="text-[11px] px-2 py-1 rounded bg-dark-card border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400/50">
-                    <option value="new" ${j.status === 'new' ? 'selected' : ''}>Yeni</option>
-                    <option value="applied" ${j.status === 'applied' ? 'selected' : ''}>Başvurdum</option>
-                    <option value="interview" ${j.status === 'interview' ? 'selected' : ''}>Mülakat</option>
-                    <option value="offer" ${j.status === 'offer' ? 'selected' : ''}>Teklif 🎉</option>
-                    <option value="rejected" ${j.status === 'rejected' ? 'selected' : ''}>Reddedildi</option>
-                    <option value="skipped" ${j.status === 'skipped' ? 'selected' : ''}>Geçildi</option>
-                </select>
-
-                ${j.status === 'new' || !j.status ? `
-                    <button onclick="updateJobStatus('${safeId}', 'applied')" class="px-2 py-1 rounded text-[10px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1" title="Tek tıkla Başvuruldu yap">
-                        <span>📨</span> Başvurdum
-                    </button>
-                    <button onclick="updateJobStatus('${safeId}', 'skipped')" class="px-2 py-1 rounded text-[10px] font-medium bg-slate-700/30 hover:bg-slate-700/60 text-slate-300 border border-slate-600/50 transition flex items-center gap-1" title="Tek tıkla Geçildi yap (AI geri bildirimini besler)">
-                        <span>⏭</span> Geç
-                    </button>
-                ` : j.status === 'applied' ? `
-                    <button onclick="updateJobStatus('${safeId}', 'interview')" class="px-2 py-1 rounded text-[10px] font-semibold bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition flex items-center gap-1" title="Tek tıkla Mülakata taşı">
-                        <span>🎤</span> Mülakat
-                    </button>
-                ` : j.status === 'interview' ? `
-                    <button onclick="updateJobStatus('${safeId}', 'offer')" class="px-2 py-1 rounded text-[10px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition flex items-center gap-1" title="Tek tıkla Teklif durumuna al">
-                        <span>🎉</span> Teklif
-                    </button>
-                ` : ''}
-
-                <button onclick="deleteSingleJob('${safeId}')" class="p-1.5 rounded text-dark-textMuted hover:text-rose-400 hover:bg-rose-500/10 transition" title="Bu İlanı Kalıcı Olarak Sil">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                </button>
-            </div>
-
-            <div class="flex items-center gap-1.5">
-                <button onclick="openDetailModal('${safeId}')" class="px-2.5 py-1 rounded text-xs font-medium text-dark-text hover:text-white bg-dark-card border border-dark-border hover:border-slate-500 transition">
-                    Detay
-                </button>
-                <a href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1 rounded text-xs font-bold bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500 hover:text-black border border-cyan-500/30 transition flex items-center gap-1">
-                    <span>İlana Git</span>
-                    <span class="text-[10px]">↗</span>
-                </a>
-            </div>
+        <div class="j-flex j-meta">
+            <svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg>
+            <span class="j-truncate" title="${escapeHtml(j.location)}">${escapeHtml(j.location || 'Belirtilmedi')}</span>
+            ${meta ? `<span>·</span><span>${escapeHtml(meta)}</span>` : ''}
+            ${age ? `<span>·</span><span style="white-space:nowrap" title="${escapeHtml(formatModalPostedText(j))}">${escapeHtml(age)}</span>` : ''}
         </div>
-    </div>`
+        ${j.ai_reasoning ? `<p class="j-reason line-clamp-2">${escapeHtml(j.ai_reasoning)}</p>` : ''}
+        ${skills.length ? `<div class="j-skills">${skills.join('')}</div>` : ''}
+        ${flags.length ? `<div class="j-truncate text-xs text-amber-300" title="${escapeHtml(flags.join(' · '))}">Dikkat · ${escapeHtml(flags[0])}</div>` : ''}
+        ${tracking ? `<div class="flex flex-wrap gap-1">${tracking}</div>` : ''}
+        <footer class="j-flex j-actions">
+            ${newJob ? `<button class="j-btn j-plain" onclick="updateJobStatus('${id}', 'skipped')">Geç</button>` :
+                `<select class="j-select" aria-label="Durum" onchange="updateJobStatus('${id}',this.value)">
+                    ${KANBAN_COLUMNS.map(c => `<option value="${c.id}" ${c.id === status ? 'selected' : ''}>${c.label}</option>`).join('')}
+                </select>`}
+            ${next ? `<button class="j-btn" onclick="updateJobStatus('${id}', '${next}')"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>${action}</button>` : ''}
+            <button class="j-btn j-spacer" onclick="openDetailModal('${id}')">Detay</button>
+            <a class="j-btn j-primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer">İlana git<svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+        </footer>
+    </article>`
 }
 
 // ── Location Formatting ───────────────────────────────────────────
@@ -604,9 +586,9 @@ function isGermanyLocation(loc) {
 }
 
 function formatLocationBadge(loc) {
-    if (!loc) return '🌐 Belirtilmemiş'
-    const l = loc.toLowerCase()
-    if (l.includes('istanbul') || l.includes('i̇stanbul') || l.includes('turkey') || l.includes('türkiye') || l.includes('ankara') || l.includes('izmir') || l.includes('bursa') || l.includes('kocaeli') || l.includes('hatay')) return `🇹🇷 ${loc}`
+    if (!loc) return 'Belirtilmemiş'
+    const l = lowerText(loc)
+    if (isTurkeyJob({ location: loc })) return `🇹🇷 ${loc}`
     if (l.includes('brussel') || l.includes('bruxelles') || l.includes('belgium') || hasWord(l, ['be'])) return `🇧🇪 ${loc}`
     if (l.includes('amsterdam') || l.includes('rotterdam') || l.includes('eindhoven') || l.includes('utrecht') || l.includes('netherlands') || hasWord(l, ['nl'])) return `🇳🇱 ${loc}`
     if (isGermanyLocation(l)) return `🇩🇪 ${loc}`
@@ -618,8 +600,7 @@ function formatLocationBadge(loc) {
     if (l.includes('dublin') || l.includes('ireland')) return `🇮🇪 ${loc}`
     if (l.includes('warsaw') || l.includes('poland')) return `🇵🇱 ${loc}`
     if (l.includes('cluj') || l.includes('romania')) return `🇷🇴 ${loc}`
-    if (l.includes('remote') || l.includes('hybrid')) return `🌐 ${loc}`
-    return `📍 ${loc}`
+    return loc
 }
 
 // ── Score Styling ─────────────────────────────────────────────────
@@ -641,7 +622,7 @@ function getStatusBadge(status) {
         skipped:   'bg-slate-700/40 text-slate-400 border-slate-600'
     }
     const labels = {
-        applied: 'Başvuruldu', interview: 'Mülakat', offer: 'Teklif 🎉', rejected: 'Red', skipped: 'Atlandı'
+        applied: 'Başvuruldu', interview: 'Mülakat', offer: 'Teklif ', rejected: 'Red', skipped: 'Atlandı'
     }
     const cls = Object.prototype.hasOwnProperty.call(map, status) ? map[status] : 'bg-slate-700/40 text-slate-300 border-slate-600'
     const label = Object.prototype.hasOwnProperty.call(labels, status) ? labels[status] : escapeHtml(status)
@@ -649,10 +630,17 @@ function getStatusBadge(status) {
 }
 
 // ── Detail Modal Management ───────────────────────────────────────
+let previousFocus = null
+function setBackgroundInert(inert) {
+    document.querySelectorAll('body > header, body > main').forEach(el => { el.inert = inert })
+    document.body.style.overflow = inert ? 'hidden' : ''
+}
+
 function openDetailModal(id) {
     const j = STATE.rawJobs.find(x => x.id === id)
     if (!j) return
     STATE.selectedJob = j
+    document.getElementById('modal-status-select').disabled = pendingStatuses.has(id)
 
     const meta = SOURCE_META[j.source] || { label: j.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
     const score = j.match_score || 0
@@ -677,7 +665,7 @@ function openDetailModal(id) {
     const saveBtn = document.getElementById('modal-save-tracking-btn')
     if (saveBtn) {
         saveBtn.disabled = false
-        saveBtn.innerHTML = '<span>💾</span><span>Takibi Kaydet</span>'
+        saveBtn.innerHTML = '<span>Takibi Kaydet</span>'
     }
     syncModalTrackingFields(j)
 
@@ -723,7 +711,7 @@ function openDetailModal(id) {
         : '<span class="text-[11px] text-dark-textMuted italic">Eşleşen beceri yok</span>'
 
     document.getElementById('modal-missing').innerHTML = (j.missing_skills || []).length
-        ? j.missing_skills.map(s => `<span class="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/20">⚡ ${escapeHtml(s)}</span>`).join('')
+        ? j.missing_skills.map(s => `<span class="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/20">${escapeHtml(s)}</span>`).join('')
         : '<span class="text-[11px] text-dark-textMuted italic">Eksik tespit edilmedi</span>'
 
     document.getElementById('modal-flags').innerHTML = (j.red_flags || []).length
@@ -794,8 +782,11 @@ function openDetailModal(id) {
         outreachBtnText.textContent = j.has_cold_outreach ? 'Outreach Görüntüle' : 'Outreach'
     }
 
+    previousFocus = document.activeElement
     document.getElementById('detail-modal').classList.remove('hidden')
-    document.body.style.overflow = 'hidden'
+    setBackgroundInert(true)
+    document.getElementById('modal-title').focus({preventScroll:true})
+    document.querySelectorAll('#detail-modal > div, #detail-modal > div > .overflow-y-auto').forEach(el => { el.scrollTop = 0 })
 
     preloadModalKits(j)
 }
@@ -854,7 +845,10 @@ function resetTailorAndInterviewDOM() {
 
 function closeDetailModal() {
     document.getElementById('detail-modal').classList.add('hidden')
-    document.body.style.overflow = 'auto'
+    setBackgroundInert(false)
+    if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true})
+    else document.getElementById('search-input').focus({preventScroll:true})
+    previousFocus = null
     modalSessionId++
     activeLoadingReqId = 0
     trackingReqSeq++
@@ -1058,7 +1052,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
         }
 
         if (!data.cached || force) {
-            toast('🎤 Mülakat Hazırlık Kiti başarıyla üretildi!', 'success')
+            toast('Mülakat Hazırlık Kiti başarıyla üretildi!', 'success')
         }
     } catch (err) {
         console.error('Interview prep error:', err)
@@ -1148,7 +1142,7 @@ async function generateColdOutreach(force = false, switchAfter = true) {
         }
 
         if (!data.cached || force) {
-            toast('✉️ Outreach kiti başarıyla üretildi!', 'success')
+            toast('Outreach kiti başarıyla üretildi!', 'success')
         }
     } catch (err) {
         console.error('Outreach error:', err)
@@ -1221,7 +1215,7 @@ function renderTailoredData(data) {
 
     const skEl = document.getElementById('tailor-skills-list')
     skEl.innerHTML = (data.skills_highlight || []).map(s => `
-        <span class="px-2 py-0.5 rounded text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">⚡ ${escapeHtml(s)}</span>
+        <span class="px-2 py-0.5 rounded text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">${escapeHtml(s)}</span>
     `).join('')
 }
 
@@ -1236,10 +1230,10 @@ function renderInterviewPrepData(data) {
                 <span>${escapeHtml(q.question)}</span>
             </div>
             <div class="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-                <span class="font-semibold">🎯 Neden Soruyorlar:</span> ${escapeHtml(q.why_they_ask)}
+                <span class="font-semibold">Neden Soruyorlar:</span> ${escapeHtml(q.why_they_ask)}
             </div>
             <div class="text-xs text-slate-200 leading-relaxed pl-1">
-                <span class="font-semibold text-emerald-400">💡 Cevap Stratejin:</span> ${escapeHtml(q.answer_strategy)}
+                <span class="font-semibold text-emerald-400">Cevap Stratejin:</span> ${escapeHtml(q.answer_strategy)}
             </div>
         </div>
     `).join('')
@@ -1252,7 +1246,7 @@ function renderInterviewPrepData(data) {
                 <span>${escapeHtml(b.question)}</span>
             </div>
             <div class="text-xs text-slate-200 leading-relaxed pl-1">
-                <span class="font-semibold text-purple-300">🧭 Hikaye Kurgusu (STAR):</span> ${escapeHtml(b.star_story_guide)}
+                <span class="font-semibold text-purple-300">Hikaye Kurgusu (STAR):</span> ${escapeHtml(b.star_story_guide)}
             </div>
         </div>
     `).join('')
@@ -1475,8 +1469,8 @@ async function copyOutreachField(field, btnEl) {
 
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-        closeDetailModal()
-        closeClearModal()
+        if (STATE.selectedJob) closeDetailModal()
+        else if (!document.getElementById('confirm-modal').classList.contains('hidden')) closeClearModal()
     }
 })
 
@@ -1490,18 +1484,13 @@ async function deleteSingleJob(id) {
         }
 
         await API.deleteJob(id)
+        jobsRevision++
         
         STATE.rawJobs = STATE.rawJobs.filter(x => x.id !== id)
         STATE.filteredJobs = STATE.filteredJobs.filter(x => x.id !== id)
         recomputeStatsFromRawJobs()
-        updateCategoryCounts()
         updateStatsNavbar()
-        if (STATE.viewMode === 'kanban') {
-            renderKanban()
-        } else {
-            renderJobs()
-        }
-        
+        applyFilters(false)
         toast('İlan başarıyla silindi', 'success')
     } catch (err) {
         console.error('Silme başarısız:', err)
@@ -1517,30 +1506,28 @@ async function deleteSingleJob(id) {
 // ── Clear All Modal Management ────────────────────────────────────
 function openClearModal() {
     document.getElementById('confirm-modal').classList.remove('hidden')
+    setBackgroundInert(true)
+    document.querySelector('#confirm-modal button').focus()
 }
 
 function closeClearModal() {
     document.getElementById('confirm-modal').classList.add('hidden')
+    setBackgroundInert(false)
+    document.querySelector('#job-menu summary').focus()
 }
 
 async function executeClearAll() {
     try {
         closeClearModal()
         await API.clearAll()
+        jobsRevision++
         STATE.rawJobs = []
         STATE.filteredJobs = []
         STATE.page = 1
         if (STATE.selectedJob) closeDetailModal()
         recomputeStatsFromRawJobs()
-        updateCategoryCounts()
         updateStatsNavbar()
-        if (STATE.viewMode === 'kanban') {
-            renderJobs()
-            renderKanban()
-        } else {
-            renderKanban()
-            renderJobs()
-        }
+        applyFilters(false)
         toast('Tüm ilanlar başarıyla temizlendi', 'success')
     } catch (err) {
         console.error('Tümü temizlenemedi:', err)
@@ -1553,7 +1540,7 @@ function renderKanban() {
     const kanbanColsEl = document.getElementById('kanban-columns')
     const countEl = document.getElementById('results-count')
     const total = STATE.filteredJobs.length
-    countEl.innerHTML = `<span class="font-semibold text-dark-textHeading">${total}</span> ilan listeleniyor (İş Takip Panosu)`
+    countEl.textContent = total
 
     const columnsHtml = KANBAN_COLUMNS.map(col => {
         const colJobs = STATE.filteredJobs.filter(j => (j.status || 'new') === col.id)
@@ -1566,7 +1553,7 @@ function renderKanban() {
             
             <div class="p-3 border-b border-dark-border flex items-center justify-between gap-2 bg-dark-card/60">
                 <div class="flex items-center gap-2">
-                    <span class="text-base">${col.icon}</span>
+                    <span class="rounded-full w-2 h-2 ${col.color}" style="background:currentColor"></span>
                     <h3 class="font-bold text-xs text-dark-textHeading tracking-tight">${col.label}</h3>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border ${col.color}">
@@ -1577,7 +1564,6 @@ function renderKanban() {
             <div class="kanban-col-cards p-2.5 space-y-2.5 flex-1">
                 ${colJobs.length === 0 ? `
                     <div class="h-32 flex flex-col items-center justify-center text-center p-3 border border-dashed border-dark-border/80 rounded-xl text-dark-textMuted text-xs">
-                        <span class="text-lg mb-1 opacity-40">${col.icon}</span>
                         <span>Bu aşamada ilan yok</span>
                     </div>
                 ` : colJobs.map(j => renderKanbanCard(j)).join('')}
@@ -1609,11 +1595,10 @@ function renderKanbanCard(j) {
         
         <div class="flex items-center justify-between gap-1.5">
             <div class="flex items-center gap-1 flex-wrap min-w-0">
-                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
+                <span class="text-[11px] text-dark-textMuted">${escapeHtml(meta.label)}</span>
                 ${freshnessBadge}
             </div>
             <div class="flex items-center gap-1 px-2 py-0.5 rounded border font-mono font-bold text-[11px] flex-shrink-0 ${scoreColor}">
-                <span>⚡</span>
                 <span>${score.toFixed(1)}</span>
             </div>
         </div>
@@ -1632,36 +1617,36 @@ function renderKanbanCard(j) {
 
         ${overlapTags.length > 0 ? `
         <div class="flex flex-wrap gap-1 pt-0.5">
-            ${overlapTags.map(s => `<span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">✓ ${escapeHtml(s)}</span>`).join('')}
+            ${overlapTags.map(s => `<span class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${escapeHtml(s)}</span>`).join('')}
         </div>` : ''}
 
-        <div class="pt-2 border-t border-dark-border/80 flex items-center justify-between gap-1 mt-1">
-            <select onchange="updateJobStatus('${safeId}', this.value)" onclick="event.stopPropagation()" class="text-[10px] px-1.5 py-1 rounded bg-dark-surface border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400 max-w-[120px]">
-                <option value="new" ${j.status === 'new' ? 'selected' : ''}>📥 Yeni</option>
-                <option value="applied" ${j.status === 'applied' ? 'selected' : ''}>📨 Başvuruldu</option>
-                <option value="interview" ${j.status === 'interview' ? 'selected' : ''}>🎤 Mülakat</option>
-                <option value="offer" ${j.status === 'offer' ? 'selected' : ''}>🎉 Teklif</option>
-                <option value="rejected" ${j.status === 'rejected' ? 'selected' : ''}>❌ Red</option>
-                <option value="skipped" ${j.status === 'skipped' ? 'selected' : ''}>⏭ Atla</option>
+        <div class="pt-2 border-t border-dark-border/80 flex items-center justify-between gap-1 mt-1 flex-wrap">
+            <select onchange="updateJobStatus('${safeId}', this.value)" onclick="event.stopPropagation()" class="text-[10px] px-1.5 py-1 rounded bg-dark-surface border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400 max-w-[91px]">
+                <option value="new" ${j.status === 'new' ? 'selected' : ''}>Yeni</option>
+                <option value="applied" ${j.status === 'applied' ? 'selected' : ''}>Başvuruldu</option>
+                <option value="interview" ${j.status === 'interview' ? 'selected' : ''}>Mülakat</option>
+                <option value="offer" ${j.status === 'offer' ? 'selected' : ''}>Teklif</option>
+                <option value="rejected" ${j.status === 'rejected' ? 'selected' : ''}>Red</option>
+                <option value="skipped" ${j.status === 'skipped' ? 'selected' : ''}>Atla</option>
             </select>
 
             <div class="flex items-center gap-1">
                 ${j.status === 'new' || !j.status ? `
                     <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'applied')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="Başvuruldu olarak işaretle">
-                        📨 Başvur
+                        Başvurdum
                     </button>
                 ` : j.status === 'applied' ? `
                     <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'interview')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="Mülakata taşı">
-                        🎤 Mülakat
+                        Mülakat
                     </button>
                 ` : j.status === 'interview' ? `
                     <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'offer')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition" title="Teklif durumuna al">
-                        🎉 Teklif
+                        Teklif
                     </button>
                 ` : ''}
 
                 <button onclick="openDetailModal('${safeId}')" class="px-1.5 py-1 rounded text-[10px] bg-dark-surface border border-dark-border text-dark-text hover:text-white transition" title="Detaylar">
-                    👁️
+                    <svg class="j-icon" viewBox="0 0 24 24" aria-label="Detaylar"><path d="M2 12q10-15 20 0-10 15-20 0Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg>
                 </button>
                 <a href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" class="p-1 rounded bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500 hover:text-black transition" title="İlana Git">
                     <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
@@ -1721,76 +1706,64 @@ function onKanbanDrop(e, targetStatus) {
 
 // ── Update Job Status ─────────────────────────────────────────────
 async function updateJobStatus(id, newStatus) {
+    if (pendingStatuses.has(id)) return
+    pendingStatuses.add(id)
+    const modalSelect = document.getElementById('modal-status-select')
+    if (STATE.selectedJob?.id === id && modalSelect) modalSelect.disabled = true
+    let result
     try {
-        const targetRaw = STATE.rawJobs.find(x => x.id === id)
-        if (targetRaw) targetRaw.status = newStatus
-
-        const targetFiltered = STATE.filteredJobs.find(x => x.id === id)
-        if (targetFiltered) targetFiltered.status = newStatus
-
-        recomputeStatsFromRawJobs()
-        updateCategoryCounts()
-
-        if (STATE.status || STATE.viewMode === 'kanban') {
-            applyFilters(false)
-        } else {
-            const card = document.getElementById(`card-${id}`)
-            if (card && targetRaw) {
-                card.outerHTML = renderJobCard(targetRaw)
-            } else {
-                renderJobs()
-            }
-        }
-
-        if (STATE.selectedJob && STATE.selectedJob.id === id) {
-            STATE.selectedJob.status = newStatus
-            const modalSel = document.getElementById('modal-status-select')
-            if (modalSel) modalSel.value = newStatus
-            const modalBadges = document.getElementById('modal-badges')
-            if (modalBadges && targetRaw) {
-                const meta = SOURCE_META[targetRaw.source] || { label: targetRaw.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
-                modalBadges.innerHTML = `
-                    <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
-                    ${targetRaw.role_family ? `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-dark-card text-dark-text border border-dark-border">${escapeHtml(targetRaw.role_family)}</span>` : ''}
-                    ${getStatusBadge(newStatus)}
-                `
-            }
-        }
-
-        updateStatsNavbar()
-
-        await API.updateStatus(id, newStatus).then(res => {
-            if (res && res.applied_at && targetRaw) {
-                targetRaw.applied_at = res.applied_at
-                if (targetFiltered) targetFiltered.applied_at = res.applied_at
-                if (STATE.selectedJob && STATE.selectedJob.id === id) {
-                    STATE.selectedJob.applied_at = res.applied_at
-                    syncModalAppliedAt(STATE.selectedJob)
-                }
-            }
-        })
-        const label = STATUS_LABELS[newStatus] || newStatus
-        toast(`Durum güncellendi: ${label}`, 'success')
-
-        if (newStatus === 'interview') {
-            if (STATE.selectedJob && STATE.selectedJob.id === id) {
-                openInterviewPrepTab()
-            } else if (targetRaw && !targetRaw.has_interview_prep) {
-                toast('🎤 Mülakat Hazırlık Kiti (3 Teknik + 2 STAR) arka planda hazırlanıyor...', 'info')
-                API.interviewPrep(id, false)
-                    .then(() => {
-                        if (targetRaw) targetRaw.has_interview_prep = true
-                        if (targetFiltered) targetFiltered.has_interview_prep = true
-                        refreshJobCardInView(id)
-                        toast('🎤 Mülakat Hazırlık Kiti hazır! İlan detayından inceleyebilirsiniz.', 'success')
-                    })
-                    .catch(e => console.error('Auto interview prep error:', e))
-            }
-        }
+        result = await API.updateStatus(id, newStatus)
     } catch (err) {
         console.error('Durum güncellenemedi:', err)
-        toast('Durum kaydedilemedi, geri alınıyor', 'error')
-        load(false)
+        if (STATE.selectedJob?.id === id && modalSelect) modalSelect.value = STATE.selectedJob.status || 'new'
+        applyFilters(false)
+        toast('Durum kaydedilemedi. Lütfen tekrar dene.', 'error')
+        return
+    } finally {
+        pendingStatuses.delete(id)
+        if (STATE.selectedJob?.id === id && modalSelect) modalSelect.disabled = false
+    }
+
+    jobsRevision++
+    const targetRaw = STATE.rawJobs.find(x => x.id === id)
+    if (!targetRaw) return
+    const change = { status: result?.status || newStatus }
+    if (result?.applied_at) change.applied_at = result.applied_at
+    Object.assign(targetRaw, change)
+    applyFilters(false)
+
+    if (STATE.selectedJob?.id === id) {
+        Object.assign(STATE.selectedJob, change)
+        if (modalSelect) modalSelect.value = change.status
+        syncModalAppliedAt(STATE.selectedJob)
+        const modalBadges = document.getElementById('modal-badges')
+        if (modalBadges && targetRaw) {
+            const meta = SOURCE_META[targetRaw.source] || { label: targetRaw.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
+            modalBadges.innerHTML = `
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${meta.badge}">${escapeHtml(meta.label)}</span>
+                ${targetRaw.role_family ? `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-dark-card text-dark-text border border-dark-border">${escapeHtml(targetRaw.role_family)}</span>` : ''}
+                ${getStatusBadge(change.status)}
+            `
+        }
+    }
+
+    const label = STATUS_LABELS[change.status] || change.status
+    toast(`Durum güncellendi: ${label}`, 'success')
+
+    if (change.status === 'interview') {
+        if (STATE.selectedJob && STATE.selectedJob.id === id) {
+            openInterviewPrepTab()
+        } else if (targetRaw && !targetRaw.has_interview_prep) {
+            toast('Mülakat Hazırlık Kiti (3 Teknik + 2 STAR) arka planda hazırlanıyor...', 'info')
+            API.interviewPrep(id, false)
+                .then(() => {
+                    const item = STATE.rawJobs.find(x => x.id === id)
+                    if (item) item.has_interview_prep = true
+                    refreshJobCardInView(id)
+                    toast('Mülakat Hazırlık Kiti hazır! İlan detayından inceleyebilirsiniz.', 'success')
+                })
+                .catch(e => console.error('Auto interview prep error:', e))
+        }
     }
 }
 
@@ -1802,14 +1775,10 @@ function onModalStatusChange(val) {
 
 // ── Category Switching ────────────────────────────────────────────
 function setCategory(cat) {
-    STATE.category = cat
-    document.querySelectorAll('.cat-btn').forEach(btn => {
-        if (btn.getAttribute('data-cat') === cat) {
-            btn.className = "cat-btn active flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition bg-brand-500/15 text-cyan-300 border border-brand-500/30"
-        } else {
-            btn.className = "cat-btn flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition text-dark-text hover:text-dark-textHeading hover:bg-white/5 border border-transparent"
-        }
-    })
+    if (!filterKeys.includes(cat)) return
+    STATE.categories = STATE.categories.includes(cat)
+        ? STATE.categories.filter(key => key !== cat)
+        : [...STATE.categories, cat]
     applyFilters()
 }
 
@@ -1817,9 +1786,7 @@ function setCategory(cat) {
 let searchTimer = null
 function handleSearch(val) {
     const topInput = document.getElementById('search-input')
-    const kanbanInput = document.getElementById('kanban-search-input')
     if (topInput && topInput.value !== val) topInput.value = val
-    if (kanbanInput && kanbanInput.value !== val) kanbanInput.value = val
     clearTimeout(searchTimer)
     searchTimer = setTimeout(() => {
         STATE.search = val
@@ -1831,7 +1798,7 @@ function handleSearch(val) {
 }
 
 function matchesKanbanCity(j, code) {
-    const loc = (j.location || '').toLowerCase()
+    const loc = lowerText(j.location)
     if (code === 'tr') return isTurkeyJob(j)
     if (code === 'be') return loc.includes('brussel') || loc.includes('bruxelles') || loc.includes('belgium') || hasWord(loc, ['be'])
     if (code === 'nl') return loc.includes('amsterdam') || loc.includes('rotterdam') || loc.includes('eindhoven') || loc.includes('utrecht') || loc.includes('netherlands') || hasWord(loc, ['nl'])
@@ -1860,13 +1827,11 @@ function setKanbanMinScore(val) {
 
 function setAction(val) {
     STATE.action = val
-    updateCategoryCounts()
     applyFilters()
 }
 
 function setStatus(val) {
     STATE.status = val
-    updateCategoryCounts()
     applyFilters()
 }
 
@@ -1881,25 +1846,15 @@ function setSort(val) {
 }
 
 function resetFilters() {
-    STATE.category = 'all'
-    STATE.search = ''
-    STATE.kanbanCity = ''
-    STATE.kanbanMinScore = 0
-    STATE.action = ''
-    STATE.status = ''
-    STATE.maxAgeHours = ''
+    clearTimeout(searchTimer)
+    Object.assign(STATE, {
+        categories: [], search: '', action: '', maxAgeHours: '', onlyRelevant: true, sort: 'fresh_score',
+        status: STATE.viewMode === 'kanban' ? '' : 'new', feedStatus: 'new', boardStatus: '',
+        kanbanMinScore: 0, page: 1
+    })
     document.getElementById('search-input').value = ''
-    const kSearch = document.getElementById('kanban-search-input')
-    if (kSearch) kSearch.value = ''
-    const kScore = document.getElementById('kanban-min-score')
-    if (kScore) kScore.value = '0'
-    document.getElementById('action-filter').value = ''
-    document.getElementById('status-filter').value = ''
-    const ageFilter = document.getElementById('age-filter')
-    if (ageFilter) ageFilter.value = ''
+    document.getElementById('kanban-min-score').value = '0'
     setKanbanCity('')
-    updateCategoryCounts()
-    setCategory('all')
     if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
         renderMarketSkillsPanel(STATE.marketSkillsCache[STATE.marketSkillsDays])
     }
@@ -1959,7 +1914,7 @@ function goToPage(p) {
 // ── Loading Skeletons ─────────────────────────────────────────────
 function renderLoadingState() {
     const container = document.getElementById('jobs-container')
-    container.className = "grid grid-cols-1 lg:grid-cols-2 gap-4"
+    container.className = "j-grid"
     container.innerHTML = Array(4).fill(`
         <div class="bg-dark-surface border border-dark-border rounded-xl p-4 space-y-3 animate-pulse">
             <div class="flex justify-between items-center">
@@ -2041,18 +1996,9 @@ function toggleMarketSkillsPanel() {
     const btn = document.getElementById('market-skills-toggle-btn')
     if (!panel) return
 
-    if (STATE.marketSkillsOpen) {
-        panel.classList.remove('hidden')
-        if (btn) {
-            btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition whitespace-nowrap shadow-sm'
-        }
-        loadMarketSkills(STATE.marketSkillsDays, false)
-    } else {
-        panel.classList.add('hidden')
-        if (btn) {
-            btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-dark-card hover:border-cyan-500/40 text-dark-text hover:text-cyan-300 border border-dark-border transition whitespace-nowrap'
-        }
-    }
+    panel.classList.toggle('hidden', !STATE.marketSkillsOpen)
+    btn.setAttribute('aria-expanded', String(STATE.marketSkillsOpen))
+    if (STATE.marketSkillsOpen) loadMarketSkills(STATE.marketSkillsDays, false)
 }
 
 function setMarketSkillsDays(days) {
@@ -2105,11 +2051,11 @@ async function loadMarketSkills(days = 30, force = false) {
         bodyEl.innerHTML = `
             <div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-300">
                 <div class="flex items-center gap-2">
-                    <span>⚠️</span>
+                    <span>⚠</span>
                     <span>Piyasa yetenek analizi yüklenemedi: ${escapeHtml(err.message)}</span>
                 </div>
                 <button type="button" onclick="loadMarketSkills(${days}, true)" class="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 font-semibold transition">
-                    🔄 Yeniden Dene
+                    Yeniden Dene
                 </button>
             </div>
         `
@@ -2136,7 +2082,7 @@ function renderMarketSkillsPanel(data) {
     const periodDays = Number(data && data.period_days) || STATE.marketSkillsDays
 
     if (metaEl) {
-        metaEl.textContent = `Son ${periodDays} gün · ${totalJobs} ilan · 🔥 ${applyJobs} Apply · 👀 ${watchJobs} Watch`
+        metaEl.textContent = `Son ${periodDays} gün · ${totalJobs} ilan · ${applyJobs} Apply · ${watchJobs} Watch`
     }
 
     const topSkills = Array.isArray(data && data.top_market_skills) ? data.top_market_skills.slice(0, 8) : []
@@ -2147,7 +2093,6 @@ function renderMarketSkillsPanel(data) {
     if (totalJobs === 0 || (topSkills.length === 0 && gapSkills.length === 0 && matchSkills.length === 0)) {
         bodyEl.innerHTML = `
             <div class="py-8 text-center rounded-xl bg-dark-card/50 border border-dashed border-dark-border text-xs text-dark-textMuted space-y-1">
-                <div class="text-2xl">📭</div>
                 <div class="font-semibold text-dark-textHeading">Son ${periodDays} günde yeterli veri bulunamadı</div>
                 <p>Yeni ilanlar tarandığında piyasa yetenek açığı analizi burada görünecektir.</p>
             </div>
@@ -2185,12 +2130,11 @@ function renderMarketSkillsPanel(data) {
                 : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30 hover:border-amber-400/60'
             return `
             <button type="button" data-skill="${escapeHtml(skillName)}" onclick="filterJobsBySkill(this.dataset.skill)" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${cls}" title="Bu beceriyi aramada filtrele">
-                <span>🔍</span>
                 <span>${escapeHtml(skillName)}</span>
                 <span class="font-mono text-[10px] opacity-80">${count} (%${pct})</span>
             </button>`
         }).join('')}</div>`
-        : '<div class="text-[11px] text-emerald-400/90 italic">Belirgin bir yetenek açığı tespit edilmedi 🎉</div>'
+        : '<div class="text-[11px] text-emerald-400/90 italic">Belirgin bir yetenek açığı tespit edilmedi </div>'
 
     const matchHtml = matchSkills.length > 0
         ? `<div class="flex flex-wrap gap-1.5">${matchSkills.map(item => {
@@ -2208,12 +2152,12 @@ function renderMarketSkillsPanel(data) {
     const companiesHtml = topCompanies.length > 0
         ? `
         <div class="pt-2 border-t border-dark-border/70 flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span class="text-dark-textMuted font-medium mr-1">🏢 Öne Çıkan Şirketler:</span>
+            <span class="text-dark-textMuted font-medium mr-1">Öne Çıkan Şirketler:</span>
             ${topCompanies.map(c => {
                 const name = c.company || ''
                 const avg = Number(c.avg_score || 0).toFixed(1)
                 const cnt = Number(c.job_count) || 0
-                return `<button type="button" data-skill="${escapeHtml(name)}" onclick="filterJobsBySkill(this.dataset.skill)" class="px-2 py-0.5 rounded-md bg-dark-card hover:border-cyan-500/40 border border-dark-border text-slate-200 hover:text-cyan-300 transition font-medium" title="Bu şirketin ilanlarını filtrele">${escapeHtml(name)} <span class="font-mono text-[10px] text-cyan-400">(${cnt} · ⚡${avg})</span></button>`
+                return `<button type="button" data-skill="${escapeHtml(name)}" onclick="filterJobsBySkill(this.dataset.skill)" class="px-2 py-0.5 rounded-md bg-dark-card hover:border-cyan-500/40 border border-dark-border text-slate-200 hover:text-cyan-300 transition font-medium" title="Bu şirketin ilanlarını filtrele">${escapeHtml(name)} <span class="font-mono text-[10px] text-cyan-400">(${cnt} · ${avg})</span></button>`
             }).join('')}
         </div>`
         : ''
@@ -2222,7 +2166,7 @@ function renderMarketSkillsPanel(data) {
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div class="p-3.5 rounded-xl bg-dark-card/80 border border-dark-border space-y-2.5">
                 <div class="font-bold text-xs text-cyan-300 flex items-center justify-between">
-                    <span>🔥 Piyasada En Çok İstenen</span>
+                    <span>Piyasada En Çok İstenen</span>
                     <span class="text-[10px] font-mono text-dark-textMuted">İlk ${topSkills.length}</span>
                 </div>
                 <div class="space-y-2">${topHtml}</div>
@@ -2230,7 +2174,7 @@ function renderMarketSkillsPanel(data) {
 
             <div class="p-3.5 rounded-xl bg-dark-card/80 border border-amber-500/25 space-y-2.5">
                 <div class="font-bold text-xs text-amber-300 flex items-center justify-between">
-                    <span>⚡ CV'nde Eksik / Güçlendirilecek</span>
+                    <span>CV'nde Eksik / Güçlendirilecek</span>
                     <span class="text-[10px] font-normal text-dark-textMuted">Tıkla &amp; Filtrele</span>
                 </div>
                 <div>${gapHtml}</div>
@@ -2258,9 +2202,7 @@ function filterJobsBySkill(skill) {
     clearTimeout(searchTimer)
     STATE.search = next
     const topInput = document.getElementById('search-input')
-    const kanbanInput = document.getElementById('kanban-search-input')
     if (topInput) topInput.value = next
-    if (kanbanInput) kanbanInput.value = next
 
     applyFilters(true)
     if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
@@ -2299,10 +2241,10 @@ function getFreshnessBoost(job, nowMs = Date.now()) {
 }
 
 function formatRelativeAge(diffHours) {
-    if (diffHours < 1) return '<1s önce'
-    if (diffHours < 24) return `${Math.floor(diffHours)}s önce`
+    if (diffHours < 1) return 'Son 1 saat'
+    if (diffHours < 24) return `${Math.floor(diffHours)} sa önce`
     const days = Math.floor(diffHours / 24)
-    return `${days}g önce`
+    return `${days} gün önce`
 }
 
 function formatFreshnessBadge(job) {
@@ -2313,22 +2255,7 @@ function formatFreshnessBadge(job) {
     const hasPosted = Boolean(parseValidDate(job.posted_at))
     const tooltip = hasPosted ? `İlan tarihi: ${dateStr}` : `Tarama tarihi (ilan tarihi yok): ${dateStr}`
 
-    let label = ''
-    let cls = ''
-    if (diffHours < 24) {
-        label = diffHours < 0.5 ? '⚡ Yeni' : (diffHours < 1 ? '⚡ <1s önce' : `⚡ ${Math.floor(diffHours)}s önce`)
-        cls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-    } else if (diffHours <= 72) {
-        const days = Math.max(1, Math.floor(diffHours / 24))
-        label = `🕒 ${days}g önce`
-        cls = 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-    } else {
-        const days = Math.floor(diffHours / 24)
-        label = `${days}g önce`
-        cls = 'bg-slate-700/30 text-slate-400 border-slate-600/40'
-    }
-
-    return `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium border ${cls}" title="${escapeHtml(tooltip)}">${escapeHtml(label)}</span>`
+    return `<span class="text-[11px] text-dark-textMuted" title="${escapeHtml(tooltip)}">· ${escapeHtml(formatRelativeAge(diffHours))}</span>`
 }
 
 function formatModalPostedText(job) {
@@ -2341,32 +2268,6 @@ function formatModalPostedText(job) {
     return hasPosted ? `${rel} · ${formatted}` : `${rel} · ${formatted} (tarama tarihi)`
 }
 
-function updateFilterIndicator() {
-    const el = document.getElementById('filter-indicator')
-    if (!el) return
-    const chips = []
-    if (STATE.search.trim()) {
-        chips.push(`<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">🔍 ${escapeHtml(STATE.search.trim())}</span>`)
-    }
-    if (STATE.maxAgeHours) {
-        const ageLabel = STATE.maxAgeHours === '24' ? 'Son 24 Saat' : (STATE.maxAgeHours === '72' ? 'Son 72 Saat' : `Son ${Math.round(Number(STATE.maxAgeHours) / 24)} Gün`)
-        chips.push(`<span class="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30">⏱️ ${escapeHtml(ageLabel)}</span>`)
-    }
-    if (STATE.action) {
-        chips.push(`<span class="px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300 border border-purple-500/30">🎯 ${escapeHtml(STATE.action)}</span>`)
-    }
-    if (STATE.status) {
-        chips.push(`<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">📌 ${escapeHtml(STATUS_LABELS[STATE.status] || STATE.status)}</span>`)
-    }
-
-    if (chips.length > 0) {
-        el.innerHTML = `${chips.join('')}<button type="button" onclick="resetFilters()" class="px-2 py-0.5 rounded-md bg-dark-card border border-dark-border text-dark-text hover:text-white transition">✕ Sıfırla</button>`
-    } else {
-        el.innerHTML = ''
-    }
-}
-
-// ── Phase 3: Güvenli Takip & Mini CRM Yardımcıları ─────────────────
 const OUTREACH_STATUS_META = {
     none:        { label: 'Henüz Yok',    badge: '',                     cls: '' },
     drafted:     { label: 'Taslak Hazır', badge: 'Outreach: Taslak',     cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' },
@@ -2418,18 +2319,18 @@ function renderTrackingBadges(j, compact = false) {
         const todayYmd = getTodayYMD()
         const [yr, mo, day] = followYmd.split('-')
         if (followYmd < todayYmd) {
-            badges.push(`<span class="${textCls} font-semibold border bg-rose-500/15 text-rose-300 border-rose-500/30" title="Gecikmiş takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">⏰ Takip Günü</span>`)
+            badges.push(`<span class="${textCls} font-semibold border bg-rose-500/15 text-rose-300 border-rose-500/30" title="Gecikmiş takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">Takip Günü</span>`)
         } else if (followYmd === todayYmd) {
-            badges.push(`<span class="${textCls} font-semibold border bg-amber-500/15 text-amber-300 border-amber-500/30" title="Bugün takip günü: ${escapeHtml(`${day}.${mo}.${yr}`)}">⏰ Takip Günü</span>`)
+            badges.push(`<span class="${textCls} font-semibold border bg-amber-500/15 text-amber-300 border-amber-500/30" title="Bugün takip günü: ${escapeHtml(`${day}.${mo}.${yr}`)}">Takip Günü</span>`)
         } else {
-            badges.push(`<span class="${textCls} font-medium border bg-slate-700/30 text-slate-300 border-slate-600/40" title="Planlı takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">📅 ${escapeHtml(`${day}.${mo}`)}</span>`)
+            badges.push(`<span class="${textCls} font-medium border bg-slate-700/30 text-slate-300 border-slate-600/40" title="Planlı takip tarihi: ${escapeHtml(`${day}.${mo}.${yr}`)}">${escapeHtml(`${day}.${mo}`)}</span>`)
         }
     }
 
     const noteText = (j.notes || '').trim()
     if (noteText) {
         const tip = noteText.length > 160 ? `${noteText.slice(0, 157)}...` : noteText
-        badges.push(`<span class="${textCls} font-medium border bg-amber-500/10 text-amber-200 border-amber-500/20" title="${escapeHtml(tip)}">📝</span>`)
+        badges.push(`<span class="${textCls} font-medium border bg-amber-500/10 text-amber-200 border-amber-500/20" title="${escapeHtml(tip)}">Not</span>`)
     }
 
     return badges.join('')
@@ -2440,7 +2341,7 @@ function syncModalAppliedAt(j) {
     if (!appliedEl) return
     const appliedDate = parseValidDate(j && j.applied_at)
     if (appliedDate) {
-        appliedEl.textContent = `📨 Başvuru: ${appliedDate.toLocaleDateString('tr-TR')}`
+        appliedEl.textContent = `Başvuru: ${appliedDate.toLocaleDateString('tr-TR')}`
         appliedEl.classList.remove('hidden')
     } else {
         appliedEl.textContent = ''
@@ -2500,17 +2401,14 @@ async function saveJobTracking() {
 
     try {
         const updated = await API.updateTracking(jobId, payload)
-        const hasUpdated = Boolean(updated && updated.id)
-        const base = hasUpdated ? updated : { ...STATE.selectedJob, ...payload }
+        jobsRevision++
+        // Tracking responses also include status. A concurrent status change owns that field.
+        const base = updated?.id ? updated : payload
         const merged = {
-            ...base,
-            follow_up_at: base.follow_up_at ?? null,
-            applied_at: base.applied_at ?? null,
+            follow_up_at: base.follow_up_at || null,
             notes: base.notes ?? '',
             outreach_status: base.outreach_status || 'none'
         }
-        if (merged.follow_up_at === '') merged.follow_up_at = null
-        if (merged.applied_at === '') merged.applied_at = null
 
         const rawIdx = STATE.rawJobs.findIndex(x => x.id === jobId)
         if (rawIdx !== -1) STATE.rawJobs[rawIdx] = { ...STATE.rawJobs[rawIdx], ...merged }
@@ -2539,7 +2437,7 @@ async function saveJobTracking() {
     } finally {
         if (saveBtn && isActiveModalJob(jobId, sessionId) && reqSeq === trackingReqSeq) {
             saveBtn.disabled = false
-            saveBtn.innerHTML = '<span>💾</span><span>Takibi Kaydet</span>'
+            saveBtn.innerHTML = '<span>Takibi Kaydet</span>'
         }
     }
 }
