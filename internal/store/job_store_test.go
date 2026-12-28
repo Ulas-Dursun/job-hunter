@@ -133,3 +133,21 @@ func TestShouldRunRetentionWallClock(t *testing.T) {
 		t.Error("expected true after wake-up > 24h")
 	}
 }
+
+func TestNormalizedDescription(t *testing.T) {
+	platform := normalizedDescription("Platform team, Go")
+	if platform == "" || platform != normalizedDescription("  PLATFORM  team,\nGo  ") {
+		t.Fatal("aynı açıklamanın biçim farkları tekilleştirmeyi engellememeli")
+	}
+	if platform == normalizedDescription("Payments team, Java") {
+		t.Fatal("farklı roller birleştirilmemeli")
+	}
+	if normalizedDescription("C++") == normalizedDescription("C#") {
+		t.Fatal("teknoloji adlarını ayıran noktalama korunmalı")
+	}
+	for _, input := range []string{"", "  ", "common header\n...\ncommon footer"} {
+		if normalizedDescription(input) != "" {
+			t.Fatalf("eksik açıklama benzerlik kanıtı olmamalı: %q", input)
+		}
+	}
+}

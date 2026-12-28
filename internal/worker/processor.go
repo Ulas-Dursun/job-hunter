@@ -119,7 +119,7 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 
 	// Aynı ilan DB'de zaten puanlandıysa LLM kotası harcama.
 	if p.jobStore != nil {
-		exists, err := p.jobStore.AlreadyScored(ctx, source, externalID, company, title, location)
+		exists, err := p.jobStore.AlreadyScored(ctx, source, externalID, company, title, location, description)
 		if err != nil {
 			slog.Warn("db already-scored check failed",
 				"source", source, "external_id", externalID, "title", title, "error", err)
@@ -128,8 +128,8 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 		}
 
-		// Aynı şirket+başlık aynı ülke/lokasyon kapsamında daha önce düşük puan aldıysa AI'ya gitme.
-		twin, err := p.jobStore.HasLowScoreTwin(ctx, company, title, location)
+		// Aynı içerikli düşük puanlı ilanı tekrar değerlendirme.
+		twin, err := p.jobStore.HasLowScoreTwin(ctx, company, title, location, description)
 		if err != nil {
 			slog.Warn("db low-score twin check failed",
 				"company", company, "title", title, "location", location, "error", err)

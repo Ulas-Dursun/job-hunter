@@ -281,22 +281,28 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	return sb.String(), nil
 }
 
+// Açıklama eksikse veya scraper ortasını kestiyse başlık eşleşmesi tek başına
+// kanıt değildir. Tam metinle Redis, aynı kaynak/ID ile PostgreSQL yine tekilleştirir.
+func normalizedDescription(description string) string {
+	if strings.Contains(description, "\n...\n") {
+		return ""
+	}
+	return strings.ToLower(strings.Join(strings.Fields(description), " "))
+}
+
 // HasLowScoreTwin, normalize edilmiş aynı şirket + aynı başlıkta ve AYNI lokasyon/ülke kapsamında
 // son 30 günde zaten düşük (<5.0) puanlanmış bir ilan olup olmadığını söyler.
 // Farklı ülkelerdeki (örn. ABD/Asya) veya yerel dil bariyeri nedeniyle düşük puan alan bir ilanın,
 // Amsterdam/Brüksel/İstanbul'daki İngilizce ikizini zehirlemesini engeller.
-func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, location ...string) (bool, error) {
-	incomingLoc := ""
-	if len(location) > 0 {
-		incomingLoc = strings.TrimSpace(location[0])
-	}
+func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title, incomingLoc, description string) (bool, error) {
+	targetDescription := normalizedDescription(description)
 	targetCompany := normalizeCompanyName(company)
-	if targetCompany == "" {
+	if targetCompany == "" || targetDescription == "" {
 		return false, nil
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT company, COALESCE(location, ''), COALESCE(array_to_string(red_flags, ' '), '')
+		SELECT company, COALESCE(location, ''), COALESCE(array_to_string(red_flags, ' '), ''), COALESCE(description, '')
 		FROM jobs
 		WHERE lower(title) = lower($1)
 		  AND match_score IS NOT NULL AND match_score < 5.0
@@ -308,8 +314,8 @@ func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, l
 	defer rows.Close()
 
 	for rows.Next() {
-		var existingCompany, existingLoc, flags string
-		if err := rows.Scan(&existingCompany, &existingLoc, &flags); err != nil {
+		var existingCompany, existingLoc, flags, existingDescription string
+		if err := rows.Scan(&existingCompany, &existingLoc, &flags, &existingDescription); err != nil {
 			return false, fmt.Errorf("scanning low-score twin row: %w", err)
 		}
 		if normalizeCompanyName(existingCompany) != targetCompany {
@@ -318,7 +324,7 @@ func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, l
 		if IsPoisonedByLanguageOrRegion(flags) {
 			continue
 		}
-		if SameLocationScope(existingLoc, incomingLoc) {
+		if SameLocationScope(existingLoc, incomingLoc) && normalizedDescription(existingDescription) == targetDescription {
 			return true, nil
 		}
 	}
@@ -326,10 +332,10 @@ func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title string, l
 }
 
 // AlreadyScored, aynı (source, external_id) veya son 30 günde normalize edilmiş aynı
-// (şirket, başlık, ülke/lokasyon) kaydının veritabanında zaten puanlanmış olarak bulunup bulunmadığını kontrol eder.
+// (şirket, başlık, ülke/lokasyon, açıklama) kaydının veritabanında zaten puanlanmış olarak bulunup bulunmadığını kontrol eder.
 // Redis TTL süresi dolduğunda veya farklı kaynaklardan şirket son eki varyasyonuyla ("IONOS" vs "IONOS Group")
 // aynı ilan geldiğinde mükerrer LLM harcamasını engeller.
-func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, company, title, location string) (bool, error) {
+func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, company, title, location, description string) (bool, error) {
 	var exactExists bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS(
@@ -345,12 +351,13 @@ func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, compan
 	}
 
 	targetCompany := normalizeCompanyName(company)
-	if targetCompany == "" || strings.TrimSpace(title) == "" {
+	targetDescription := normalizedDescription(description)
+	if targetCompany == "" || strings.TrimSpace(title) == "" || targetDescription == "" {
 		return false, nil
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT company, COALESCE(location, '')
+		SELECT company, COALESCE(location, ''), COALESCE(description, '')
 		FROM jobs
 		WHERE lower(title) = lower($1)
 		  AND match_score IS NOT NULL
@@ -362,11 +369,11 @@ func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, compan
 	defer rows.Close()
 
 	for rows.Next() {
-		var existingCompany, existingLoc string
-		if err := rows.Scan(&existingCompany, &existingLoc); err != nil {
+		var existingCompany, existingLoc, existingDescription string
+		if err := rows.Scan(&existingCompany, &existingLoc, &existingDescription); err != nil {
 			return false, fmt.Errorf("scanning already-scored candidate row: %w", err)
 		}
-		if isCrossSourceDuplicate(existingCompany, existingLoc, company, location) {
+		if isCrossSourceDuplicate(existingCompany, existingLoc, company, location) && normalizedDescription(existingDescription) == targetDescription {
 			return true, nil
 		}
 	}

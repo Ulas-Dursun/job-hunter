@@ -841,6 +841,45 @@ class TestPhaseBSources(unittest.TestCase):
             )
         self.assertTrue(any("network fail" in msg for msg in logs.output))
 
+    def test_redis_dedup_distinguishes_roles_with_same_title(self):
+        seen = set()
+
+        def set_once(key, value, *, nx, ex):
+            if key in seen:
+                return False
+            seen.add(key)
+            return True
+
+        client = MagicMock()
+        client.sismember.return_value = False
+        client.set.side_effect = set_once
+        producer = RedisProducer(client, "jobs:raw", "jobs:seen")
+
+        def posting(source, external_id, description):
+            return Job(source, external_id, f"https://example.org/{external_id}",
+                       "Graduate Engineer", "Example", "Istanbul", description)
+
+        jobs = [
+            posting("ats", "1", "Platform team, Go"),
+            posting("ats", "2", "Payments team, Java"),
+            posting("ats", "1", "Edited description"),
+            posting("other", "3", " PLATFORM  team,\nGo "),
+            posting("ats", "4", ""),
+            posting("ats", "5", " "),
+        ]
+        self.assertEqual(producer.publish_batch(jobs), (4, 2))
+        self.assertEqual([c.args[1]["external_id"] for c in client.xadd.call_args_list],
+                         ["1", "2", "4", "5"])
+
+    def test_content_hash_uses_description_before_truncation(self):
+        job = Job("ats", "1", "https://example.org/1", "Backend", "A",
+                  description="x" * 2000 + "Platform" + "y" * 3000)
+        first = job.to_redis_fields()
+        job.description = "x" * 2000 + "Payments" + "y" * 3000
+        second = job.to_redis_fields()
+        self.assertEqual(first["description"], second["description"])
+        self.assertNotEqual(first["content_hash"], second["content_hash"])
+
     def test_redis_producer_error_counter_separate_from_skipped(self):
         client = MagicMock()
         producer = RedisProducer(client=client, stream_name="jobs:raw", dedup_set_key="jobs:seen")

@@ -65,14 +65,18 @@ class Job:
     def content_hash(self) -> str:
         """
         Çapraz-site duplicate tespiti: aynı ilan LinkedIn ve Indeed'de farklı URL ile gelir.
-        company + title + şehir (normalize) üzerinden hash üretir; cinsiyet ekleri (m/f/d) ve noktalama yok sayılır.
+        Aynı şirket, başlık ve şehirde farklı roller olabilir. Tam açıklamayı kesmeden karşılaştır.
         """
         def norm(s: str) -> str:
             s = re.sub(r"\((?:[mfwdx]\s*/\s*){1,3}[mfwdx]\)", " ", (s or "").lower())
             return re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).strip()
 
         city = norm((self.location or "").split(",")[0])
-        canonical = f"{norm(self.company)}|{norm(self.title)}|{city}"
+        description = " ".join((self.description or "").lower().split())
+        if not description:
+            # Açıklama yoksa yalnızca güvenilir URL/ID ile tekilleştir.
+            return self.dedup_hash()
+        canonical = f"{norm(self.company)}|{norm(self.title)}|{city}|{description}"
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
     @staticmethod
