@@ -151,3 +151,67 @@ func TestNormalizedDescription(t *testing.T) {
 		}
 	}
 }
+
+func TestSamePostingRevision(t *testing.T) {
+	for _, tc := range []struct {
+		old, next string
+		skip      bool
+	}{
+		{"Go + Python", "  go +   PYTHON\n", true},
+		{"Go", "  ", true},
+		{"", "Go", false},
+		{"C++", "C#", false},
+		{"Java\n...\nVisa available", "Java\n...\nNo sponsorship", false},
+		{"Graduate", "Graduate. Minimum four years required.", false},
+	} {
+		if got := samePostingRevision(JobRecord{Company: "Acme", Description: tc.old}, JobRecord{Company: " ACME ", Description: tc.next}); got != tc.skip {
+			t.Errorf("old=%q next=%q skip=%v", tc.old, tc.next, got)
+		}
+	}
+	if !samePostingRevision(JobRecord{Company: "Acme", Description: "Go"}, JobRecord{Company: "Different", Description: "Python"}) {
+		t.Fatal("an ID reused by another employer must not overwrite tracked applications")
+	}
+}
+
+func TestTruncatedPostingRevisionAndTwins(t *testing.T) {
+	base := JobRecord{
+		Source: "ats", ExternalID: "123", Company: "Acme", Title: "Backend",
+		Location: "London, United Kingdom", ContentHash: "0123456789abcdef",
+		Description: strings.Repeat("x", 1500) + "\n...\n" + strings.Repeat("y", 2450),
+	}
+	for _, tc := range []struct {
+		name         string
+		change       func(old, next *JobRecord)
+		skipID, twin bool
+	}{
+		{"identical", func(_, _ *JobRecord) {}, true, true},
+		{"hidden middle changed", func(_, n *JobRecord) { n.ContentHash = "0123456789abcde0" }, false, false},
+		{"new visible conditions", func(_, n *JobRecord) { n.Description += " German required" }, false, false},
+		{"legacy row", func(o, _ *JobRecord) { o.ContentHash = "" }, false, false},
+		{"legacy stream", func(_, n *JobRecord) { n.ContentHash = "" }, false, false},
+		{"both unknown", func(o, n *JobRecord) { o.ContentHash, n.ContentHash = "", "" }, false, false},
+		{"invalid hash", func(o, n *JobRecord) { o.ContentHash, n.ContentHash = strings.Repeat("z", 16), strings.Repeat("z", 16) }, false, false},
+		{"short hash", func(o, n *JobRecord) { o.ContentHash, n.ContentHash = "abc", "abc" }, false, false},
+		{"title changed", func(_, n *JobRecord) { n.Title = "DevOps" }, false, false},
+		{"city changed", func(_, n *JobRecord) { n.Location = "Bristol, United Kingdom" }, false, false},
+		{"country changed", func(_, n *JobRecord) { n.Location = "London, Ontario, Canada" }, false, false},
+		{"reused ID protected", func(_, n *JobRecord) { n.Company = "Other" }, true, false},
+		{"empty description protected", func(_, n *JobRecord) { n.Description = "" }, true, false},
+		{"legacy full text", func(o, n *JobRecord) {
+			o.ContentHash = ""
+			o.Description, n.Description = "Full text", " FULL    text "
+		}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, next := base, base
+			tc.change(&old, &next)
+			if got := samePostingRevision(old, next); got != tc.skipID {
+				t.Fatalf("skip identical source and ID = %v, want %v", got, tc.skipID)
+			}
+			next.Source = "linkedin"
+			if got := sameTwin(old, next); got != tc.twin {
+				t.Fatalf("cross-source duplicate = %v, want %v", got, tc.twin)
+			}
+		})
+	}
+}

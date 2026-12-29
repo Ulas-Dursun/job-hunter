@@ -74,9 +74,8 @@ const baseJobColumns = `
 	(cold_outreach IS NOT NULL) AS has_cold_outreach,
 	scraped_at`
 
-// listJobColumns: liste yanıtında açıklama 2000 karaktere kırpılır (kategori sınıflandırması ilk ~1800 karaktere bakar).
-// Tam metin modal açılınca GET /api/jobs/{id} ile çekilir; böylece 30 sn'lik yenilemede ~1.7MB yerine ~1MB'dan az veri taşınır.
-var listJobColumns = strings.Replace(baseJobColumns, "COALESCE(description, '')", "left(COALESCE(description, ''), 2000)", 1)
+// Filtreleme önce tam açıklama üzerinden yapılır, istemciye listPreview gönderilir.
+const listJobColumns = baseJobColumns
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
@@ -127,7 +126,7 @@ func buildListJobsQuery(f JobFilter) (string, []any) {
 	args = append(args, f.Limit, f.Offset)
 	query := fmt.Sprintf(
 		"SELECT %s\n\t\tFROM jobs\n\t\t%s\n\t\t%s\n\t\tLIMIT $%d::int OFFSET $%d::int",
-		listJobColumns, where, buildOrderByClause(f.Sort), limitParam, offsetParam,
+		listJobColumns, where, buildOrderByClause(f.Sort)+", id ASC", limitParam, offsetParam,
 	)
 	return query, args
 }
@@ -141,6 +140,7 @@ func buildCountJobsQuery(f JobFilter) (string, []any) {
 const updateStatusQuery = `
 	UPDATE jobs
 	SET status = $1::text,
+        skip_reason = $3::text,
 	    applied_at = CASE WHEN $1::text = 'applied' THEN COALESCE(applied_at, NOW()) ELSE applied_at END,
 	    updated_at = NOW()
 	WHERE id = $2::uuid`
@@ -173,6 +173,7 @@ func scanJob(row rowScanner) (JobDTO, error) {
 			j.ScoreBreakdown = &sb
 		}
 	}
+	reviewJob(&j)
 	return j, nil
 }
 
@@ -192,6 +193,7 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 		if err != nil {
 			return nil, 0, fmt.Errorf("scanning job row: %w", err)
 		}
+		j.Description = listPreview(j.Description)
 		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
@@ -298,14 +300,28 @@ func (r *Repository) UpdateTracking(ctx context.Context, id string, u TrackingUp
 	return &j, nil
 }
 
+func validSkipReason(status, reason string) bool {
+	if reason == "" {
+		return true
+	}
+	if status != "skipped" {
+		return false
+	}
+	switch reason {
+	case "closed", "timing", "permit", "seniority", "role":
+		return true
+	}
+	return false
+}
+
 // UpdateStatus changes a job's tracking status.
 // Returns an error if the status value is not in allowedStatuses.
-func (r *Repository) UpdateStatus(ctx context.Context, id, status string) error {
-	if !allowedStatuses[status] {
+func (r *Repository) UpdateStatus(ctx context.Context, id, status, reason string) error {
+	if !allowedStatuses[status] || !validSkipReason(status, reason) {
 		return fmt.Errorf("%w: %s", ErrInvalidStatus, status)
 	}
 
-	tag, err := r.pool.Exec(ctx, updateStatusQuery, status, id)
+	tag, err := r.pool.Exec(ctx, updateStatusQuery, status, id, reason)
 	if err != nil {
 		return fmt.Errorf("updating status for job %s: %w", id, err)
 	}

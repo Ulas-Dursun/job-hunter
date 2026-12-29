@@ -36,7 +36,7 @@ func TestParseColdOutreachResult_Valid(t *testing.T) {
 		t.Fatalf("expected non-nil warnings slice")
 	}
 	if len(res.Warnings) != 0 {
-		t.Fatalf("expected 0 warnings for clean outreach within 300 chars, got: %v", res.Warnings)
+		t.Fatalf("expected 0 warnings for clean outreach within 200 chars, got: %v", res.Warnings)
 	}
 }
 
@@ -92,10 +92,10 @@ func TestParseColdOutreachResult_LinkedInNoteOverLimitWarning(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(res.Warnings) == 0 {
-		t.Fatalf("expected warning when linkedin_note exceeds 300 chars")
+		t.Fatalf("expected warning when linkedin_note exceeds 200 chars")
 	}
-	if !strings.Contains(res.Warnings[0], "300") {
-		t.Fatalf("expected 300-char warning, got: %v", res.Warnings)
+	if !strings.Contains(res.Warnings[0], "200") {
+		t.Fatalf("expected 200-char warning, got: %v", res.Warnings)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestGenerateColdOutreach_WithMockLLM(t *testing.T) {
 	svc := &TailorService{
 		client: &LLMClient{
 			endpoints: []providerEndpoint{
-				{provider: ProviderGroq, apiKey: "test-key", model: "test-model", baseURL: srv.URL, label: "mock"},
+				{provider: ProviderGroq, apiKey: "mock", model: "test-model", baseURL: srv.URL, label: "mock"},
 			},
 			client:      &http.Client{Timeout: 2 * time.Second},
 			baseBackoff: 10 * time.Millisecond,
@@ -207,7 +207,7 @@ func TestDynamicPromptLocationStrategy(t *testing.T) {
 func TestColdOutreachPrompt_StrictLinkedInNoteTargets(t *testing.T) {
 	svc := NewTailorService(nil)
 	prompt := svc.buildColdOutreachPrompt("Backend Engineer", "Acme", "Brussels", "Go and PostgreSQL")
-	want := "STRICT MAX 300 chars — write 180-240 chars (EXACTLY 2 short sentences, <= 38 words total, single line)"
+	want := "STRICT MAX 200 chars — aim for at most 180 chars (1 or 2 short sentences, single line)"
 	if !strings.Contains(prompt, want) {
 		t.Errorf("expected strict linkedin_note guidance %q in prompt", want)
 	}
@@ -278,11 +278,11 @@ func TestClampLinkedInNote_DeterministicGuarantees(t *testing.T) {
 
 func TestGenerateColdOutreach_RewritesOverlongNoteOnceAndClampsFallback(t *testing.T) {
 	longNote := "Hi Alex, I noticed your backend engineering team is scaling distributed Go and PostgreSQL services across Europe right now. I built a concurrent Go worker pool with Redis Streams, exponential backoff, and Prometheus observability for high-throughput job pipelines. Would love to connect and discuss how my experience maps to your platform roadmap!"
-	if utf8.RuneCountInString(longNote) <= 300 {
-		t.Fatalf("fixture must exceed 300 runes, got %d", utf8.RuneCountInString(longNote))
+	if utf8.RuneCountInString(longNote) <= 200 {
+		t.Fatalf("fixture must exceed 200 runes, got %d", utf8.RuneCountInString(longNote))
 	}
 
-	t.Run("single rewrite call shortens note under 300 without clamp warning", func(t *testing.T) {
+	t.Run("single rewrite call shortens note under 200 without clamp warning", func(t *testing.T) {
 		var calls int
 		shortNote := "Hi Alex, I saw Acme scales Go and PostgreSQL pipelines. I built a concurrent Go + Redis Streams worker pool and would love to connect."
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -338,7 +338,7 @@ func TestGenerateColdOutreach_RewritesOverlongNoteOnceAndClampsFallback(t *testi
 		}
 	})
 
-	t.Run("deterministic clamp guarantees <= 300 runes if rewrite still exceeds limit", func(t *testing.T) {
+	t.Run("deterministic clamp guarantees <= 200 runes if rewrite still exceeds limit", func(t *testing.T) {
 		var calls int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
@@ -356,7 +356,7 @@ func TestGenerateColdOutreach_RewritesOverlongNoteOnceAndClampsFallback(t *testi
 				})
 				content = string(b)
 			} else {
-				// Rewrite still exceeds 300 chars
+				// Rewrite still exceeds 200 chars
 				b, _ := json.Marshal(map[string]string{"linkedin_note": longNote})
 				content = string(b)
 			}
@@ -386,8 +386,8 @@ func TestGenerateColdOutreach_RewritesOverlongNoteOnceAndClampsFallback(t *testi
 		if calls != 2 {
 			t.Errorf("expected exactly 2 LLM calls (initial + 1 rewrite), got %d", calls)
 		}
-		if n := utf8.RuneCountInString(res.LinkedInNote); n > 300 {
-			t.Errorf("expected deterministic clamp <= 300 runes, got %d (%q)", n, res.LinkedInNote)
+		if n := utf8.RuneCountInString(res.LinkedInNote); n > 200 {
+			t.Errorf("expected deterministic clamp <= 200 runes, got %d (%q)", n, res.LinkedInNote)
 		}
 		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "otomatik kısaltıldı") {
 			t.Errorf("expected auto-clamped warning, got %v", res.Warnings)

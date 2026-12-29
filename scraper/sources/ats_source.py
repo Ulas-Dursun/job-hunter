@@ -151,10 +151,10 @@ class ATSSource(BaseSource):
         greenhouse_boards = self.cfg.get("greenhouse", [])
         for board in greenhouse_boards:
             name = board.get("name", "Unknown")
-            token = board.get("token")
-            if not token:
+            board_slug = board.get("token")
+            if not board_slug:
                 continue
-            jobs.extend(self._fetch_greenhouse(name, token))
+            jobs.extend(self._fetch_greenhouse(name, board_slug))
 
         # ── 2. Lever ──────────────────────────────────────────────────────────
         lever_companies = self.cfg.get("lever", [])
@@ -201,7 +201,8 @@ class ATSSource(BaseSource):
                 job_url = item.get("absolute_url", "")
                 loc = item.get("location", {}).get("name", "") if isinstance(item.get("location"), dict) else ""
                 desc = clean_html(item.get("content", ""))
-                posted_at = item.get("updated_at")
+                # Düzenleme zamanı yayın tarihi değildir.
+                posted_at = item.get("first_published")
 
                 if not title or not job_url:
                     continue

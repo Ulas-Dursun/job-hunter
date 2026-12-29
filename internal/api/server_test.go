@@ -57,8 +57,12 @@ func TestJobIDValidation(t *testing.T) {
 }
 
 func TestListJobColumnsTruncatesDescription(t *testing.T) {
-	if !strings.Contains(listJobColumns, "left(COALESCE(description, ''), 2000)") {
-		t.Fatalf("liste sorgusu açıklamayı kırpmalı: %s", listJobColumns)
+	if listJobColumns != baseJobColumns {
+		t.Fatal("inceleme tam metni görmeli")
+	}
+	full := strings.Repeat("ş", 2001)
+	if listPreview(full) != strings.Repeat("ş", 2000) {
+		t.Fatal("liste 2000 rune ile sınırlı olmalı")
 	}
 	if !strings.Contains(baseJobColumns, "COALESCE(description, '')") || strings.Contains(baseJobColumns, "left(") {
 		t.Fatal("tek ilan sorgusu tam açıklamayı döndürmeli")

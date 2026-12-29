@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
@@ -22,7 +24,9 @@ type JobRecord struct {
 	Company     string
 	Location    string
 	Description string
+	ContentHash string
 	PostedAt    string
+	ScrapedAt   string
 	Score       *analyzer.ScoreResult
 }
 
@@ -35,10 +39,17 @@ func NewJobStore(pool *pgxpool.Pool) *JobStore {
 	return &JobStore{pool: pool}
 }
 
+// ErrRevisionSkipped geç gelen eski mesajın bildirim üretmesini önler.
+var ErrRevisionSkipped = errors.New("ilan revizyonu kaydedilmedi")
+
 // Upsert, iş ilanını ve AI analiz sonucunu PostgreSQL'e yazar.
-// ON CONFLICT: aynı ilan tekrar gelirse sadece score güncellenir.
+// Kaynak revizyonlarında sadece ilan ve analiz değişir. Takip bilgileri,
+// bildirim, ilk görülme ve varsa ilk yayın zamanı olduğu gibi kalır.
 func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
-	var postedAt *time.Time
+	var postedAt, observedAt *time.Time
+	if t, err := parsePostedAt(rec.ScrapedAt); err == nil {
+		observedAt = &t
+	}
 	if rec.PostedAt != "" && rec.PostedAt != "None" {
 		if t, err := parsePostedAt(rec.PostedAt); err == nil {
 			postedAt = &t
@@ -82,20 +93,26 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 		}
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO jobs (
 			source, external_id, url, title, company, location,
 			description, posted_at,
 			match_score, skill_overlap, missing_skills, red_flags,
-			ai_action, ai_reasoning, role_family, score_breakdown
+			ai_action, ai_reasoning, role_family, score_breakdown, content_hash
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8,
 			$9, $10, $11, $12,
-			$13, $14, $15, $16
+			$13, $14, $15, $16, NULLIF($17::text, '')
 		)
 		ON CONFLICT (source, external_id)
 		DO UPDATE SET
+			url = EXCLUDED.url,
+			title = EXCLUDED.title,
+			location = COALESCE(NULLIF(EXCLUDED.location, ''), jobs.location),
+			description = CASE WHEN BTRIM(EXCLUDED.description) <> '' THEN EXCLUDED.description ELSE jobs.description END,
+			content_hash = CASE WHEN BTRIM(EXCLUDED.description) <> '' THEN EXCLUDED.content_hash ELSE jobs.content_hash END,
+			posted_at = COALESCE(jobs.posted_at, EXCLUDED.posted_at),
 			match_score     = EXCLUDED.match_score,
 			skill_overlap   = EXCLUDED.skill_overlap,
 			missing_skills  = EXCLUDED.missing_skills,
@@ -105,7 +122,18 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 			role_family     = EXCLUDED.role_family,
 			score_breakdown = EXCLUDED.score_breakdown,
 			updated_at      = NOW()
-		WHERE jobs.match_score IS NULL
+		WHERE jobs.match_score IS NULL OR (
+			EXCLUDED.match_score IS NOT NULL
+			AND LOWER(BTRIM(jobs.company)) = LOWER(BTRIM(EXCLUDED.company))
+			AND BTRIM(EXCLUDED.description) <> ''
+			AND (
+				jobs.description IS DISTINCT FROM EXCLUDED.description
+				OR (EXCLUDED.content_hash IS NOT NULL AND jobs.content_hash IS DISTINCT FROM EXCLUDED.content_hash)
+				OR LOWER(jobs.title) <> LOWER(EXCLUDED.title)
+				OR (EXCLUDED.location <> '' AND LOWER(jobs.location) IS DISTINCT FROM LOWER(EXCLUDED.location))
+			)
+			AND ($18::timestamptz IS NULL OR $18::timestamptz >= jobs.updated_at)
+		)
 	`,
 		truncateRunes(rec.Source, 50),
 		truncateRunes(rec.ExternalID, 255),
@@ -115,13 +143,16 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 		truncateRunes(rec.Location, 255),
 		rec.Description, postedAt,
 		matchScore, skillOverlap, missingSkills, redFlags,
-		aiAction, aiReasoning, roleFamily, scoreBreakdownJSON,
+		aiAction, aiReasoning, roleFamily, scoreBreakdownJSON, validContentHash(rec.ContentHash), observedAt,
 	)
 
 	if err != nil {
 		return fmt.Errorf("upserting job %s/%s: %w", rec.Source, rec.ExternalID, err)
 	}
 
+	if tag.RowsAffected() == 0 {
+		return ErrRevisionSkipped
+	}
 	return nil
 }
 
@@ -210,7 +241,7 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 	negRows, err := s.pool.Query(ctx, `
 		SELECT title, company, COALESCE(location, ''), COALESCE(array_to_string(red_flags, '; '), '')
 		FROM jobs
-		WHERE status = 'skipped'
+		WHERE status = 'skipped' AND skip_reason = 'role'
 		  AND updated_at >= NOW() - INTERVAL '45 days'
 		ORDER BY updated_at DESC NULLS LAST, scraped_at DESC
 		LIMIT 8
@@ -239,7 +270,7 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 			       COALESCE(array_to_string(skill_overlap, ', '), ''),
 			       COALESCE(array_to_string(red_flags, '; '), '')
 			FROM jobs
-			WHERE status IN ('applied', 'interview', 'offer', 'skipped')
+			WHERE (status IN ('applied', 'interview', 'offer') OR (status = 'skipped' AND skip_reason = 'role'))
 			ORDER BY updated_at DESC NULLS LAST, scraped_at DESC
 			LIMIT 10
 		`)
@@ -275,14 +306,13 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 		sb.WriteString(strings.Join(liked, "\n") + "\n")
 	}
 	if len(disliked) > 0 {
-		sb.WriteString("Roles the candidate manually SKIPPED (be more conservative on similar patterns):\n")
+		sb.WriteString("Roles explicitly marked not of interest (SKIPPED for role fit only, not timing, expiry or work permits):\n")
 		sb.WriteString(strings.Join(disliked, "\n") + "\n")
 	}
 	return sb.String(), nil
 }
 
-// Açıklama eksikse veya scraper ortasını kestiyse başlık eşleşmesi tek başına
-// kanıt değildir. Tam metinle Redis, aynı kaynak/ID ile PostgreSQL yine tekilleştirir.
+// Kırpılmış metni tek başına eşleşme kanıtı olarak kullanma.
 func normalizedDescription(description string) string {
 	if strings.Contains(description, "\n...\n") {
 		return ""
@@ -290,90 +320,96 @@ func normalizedDescription(description string) string {
 	return strings.ToLower(strings.Join(strings.Fields(description), " "))
 }
 
-// HasLowScoreTwin, normalize edilmiş aynı şirket + aynı başlıkta ve AYNI lokasyon/ülke kapsamında
-// son 30 günde zaten düşük (<5.0) puanlanmış bir ilan olup olmadığını söyler.
-// Farklı ülkelerdeki (örn. ABD/Asya) veya yerel dil bariyeri nedeniyle düşük puan alan bir ilanın,
-// Amsterdam/Brüksel/İstanbul'daki İngilizce ikizini zehirlemesini engeller.
-func (s *JobStore) HasLowScoreTwin(ctx context.Context, company, title, incomingLoc, description string) (bool, error) {
-	targetDescription := normalizedDescription(description)
-	targetCompany := normalizeCompanyName(company)
-	if targetCompany == "" || targetDescription == "" {
-		return false, nil
+// Scraper, açıklamayı kırpmadan önce 16 küçük hex karakter üretir.
+// Eksik veya bozuk özet iki kesik metnin aynı olduğuna kanıt olamaz.
+func validContentHash(hash string) string {
+	if len(hash) != 16 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return ""
 	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT company, COALESCE(location, ''), COALESCE(array_to_string(red_flags, ' '), ''), COALESCE(description, '')
-		FROM jobs
-		WHERE lower(title) = lower($1)
-		  AND match_score IS NOT NULL AND match_score < 5.0
-		  AND scraped_at > NOW() - INTERVAL '30 days'
-	`, strings.TrimSpace(title))
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var existingCompany, existingLoc, flags, existingDescription string
-		if err := rows.Scan(&existingCompany, &existingLoc, &flags, &existingDescription); err != nil {
-			return false, fmt.Errorf("scanning low-score twin row: %w", err)
-		}
-		if normalizeCompanyName(existingCompany) != targetCompany {
-			continue
-		}
-		if IsPoisonedByLanguageOrRegion(flags) {
-			continue
-		}
-		if SameLocationScope(existingLoc, incomingLoc) && normalizedDescription(existingDescription) == targetDescription {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	return hash
 }
 
-// AlreadyScored, aynı (source, external_id) veya son 30 günde normalize edilmiş aynı
-// (şirket, başlık, ülke/lokasyon, açıklama) kaydının veritabanında zaten puanlanmış olarak bulunup bulunmadığını kontrol eder.
-// Redis TTL süresi dolduğunda veya farklı kaynaklardan şirket son eki varyasyonuyla ("IONOS" vs "IONOS Group")
-// aynı ilan geldiğinde mükerrer LLM harcamasını engeller.
-func (s *JobStore) AlreadyScored(ctx context.Context, source, externalID, company, title, location, description string) (bool, error) {
-	var exactExists bool
+func samePostingContent(old, next JobRecord) bool {
+	if strings.TrimSpace(next.Description) == "" {
+		return false
+	}
+	if strings.Contains(old.Description, "\n...\n") || strings.Contains(next.Description, "\n...\n") {
+		hash := validContentHash(next.ContentHash)
+		// Özet yalnızca ilk virgüle kadar olan konumu içeriyor.
+		if hash == "" || old.ContentHash != hash || !strings.EqualFold(old.Location, truncateRunes(next.Location, 255)) {
+			return false
+		}
+		// Kırpma kuralının değişmesi yeni koşulları görünür hale getirebilir.
+		return strings.EqualFold(strings.Join(strings.Fields(old.Description), " "), strings.Join(strings.Fields(next.Description), " "))
+	}
+	return normalizedDescription(old.Description) == normalizedDescription(next.Description)
+}
+
+// Başka işverene verilen kimlik veya boş açıklama, takip edilen kaydı ezemez.
+func samePostingRevision(old, next JobRecord) bool {
+	if !strings.EqualFold(strings.TrimSpace(old.Company), truncateRunes(next.Company, 255)) || strings.TrimSpace(next.Description) == "" {
+		return true
+	}
+	return strings.EqualFold(old.Title, truncateRunes(next.Title, 255)) &&
+		(strings.TrimSpace(next.Location) == "" || strings.EqualFold(old.Location, truncateRunes(next.Location, 255))) &&
+		samePostingContent(old, next)
+}
+
+// AlreadyScored aynı kaynakta yalnız değişmeyen kayıtları atlar.
+func (s *JobStore) AlreadyScored(ctx context.Context, next JobRecord) (bool, error) {
+	var old JobRecord
 	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM jobs
-			WHERE source = $1 AND external_id = $2 AND match_score IS NOT NULL
-		)
-	`, truncateRunes(source, 50), truncateRunes(externalID, 255)).Scan(&exactExists)
-	if err != nil {
+		SELECT company, title, COALESCE(location, ''), COALESCE(description, ''), COALESCE(content_hash, '')
+		FROM jobs WHERE source = $1 AND external_id = $2 AND match_score IS NOT NULL
+	`, truncateRunes(next.Source, 50), truncateRunes(next.ExternalID, 255)).
+		Scan(&old.Company, &old.Title, &old.Location, &old.Description, &old.ContentHash)
+	if err == nil {
+		return samePostingRevision(old, next), nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	if exactExists {
-		return true, nil
-	}
+	return s.hasScoredTwin(ctx, next, false)
+}
 
-	targetCompany := normalizeCompanyName(company)
-	targetDescription := normalizedDescription(description)
-	if targetCompany == "" || strings.TrimSpace(title) == "" || targetDescription == "" {
+// HasLowScoreTwin bölge/dil kaynaklı düşük puanları diğer ilanlara taşımaz.
+func (s *JobStore) HasLowScoreTwin(ctx context.Context, next JobRecord) (bool, error) {
+	return s.hasScoredTwin(ctx, next, true)
+}
+
+func sameTwin(old, next JobRecord) bool {
+	return strings.EqualFold(old.Title, strings.TrimSpace(next.Title)) &&
+		isCrossSourceDuplicate(old.Company, old.Location, next.Company, next.Location) &&
+		samePostingContent(old, next)
+}
+
+func (s *JobStore) hasScoredTwin(ctx context.Context, next JobRecord, lowOnly bool) (bool, error) {
+	if normalizeCompanyName(next.Company) == "" || strings.TrimSpace(next.Title) == "" || strings.TrimSpace(next.Description) == "" {
 		return false, nil
 	}
-
 	rows, err := s.pool.Query(ctx, `
-		SELECT company, COALESCE(location, ''), COALESCE(description, '')
+		SELECT company, title, COALESCE(location, ''), COALESCE(description, ''),
+		       COALESCE(content_hash, ''), COALESCE(array_to_string(red_flags, ' '), '')
 		FROM jobs
 		WHERE lower(title) = lower($1)
-		  AND match_score IS NOT NULL
+		  AND match_score IS NOT NULL AND (NOT $2::boolean OR match_score < 5.0)
 		  AND scraped_at > NOW() - INTERVAL '30 days'
-	`, strings.TrimSpace(title))
+		  AND (source, external_id) <> ($3, $4)
+	`, strings.TrimSpace(next.Title), lowOnly, truncateRunes(next.Source, 50), truncateRunes(next.ExternalID, 255))
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
-
 	for rows.Next() {
-		var existingCompany, existingLoc, existingDescription string
-		if err := rows.Scan(&existingCompany, &existingLoc, &existingDescription); err != nil {
-			return false, fmt.Errorf("scanning already-scored candidate row: %w", err)
+		var old JobRecord
+		var flags string
+		if err := rows.Scan(&old.Company, &old.Title, &old.Location, &old.Description, &old.ContentHash, &flags); err != nil {
+			return false, fmt.Errorf("scanning scored candidate row: %w", err)
 		}
-		if isCrossSourceDuplicate(existingCompany, existingLoc, company, location) && normalizedDescription(existingDescription) == targetDescription {
+		if lowOnly && IsPoisonedByLanguageOrRegion(flags) {
+			continue
+		}
+		if sameTwin(old, next) {
 			return true, nil
 		}
 	}

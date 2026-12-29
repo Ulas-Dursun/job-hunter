@@ -257,6 +257,24 @@ class TestPhase2ASources(unittest.TestCase):
 
 
 class TestPhase2BSources(unittest.TestCase):
+    def test_entry_terms_survive_secondary_budget(self):
+        src = JobSpySource({"secondary_keywords_limit": 3})
+        terms = ["software engineer", "data analyst", "backend engineer",
+                 "cloud engineer", "graduate software engineer"]
+        self.assertEqual(src._search_terms(terms, "London"),
+                         ["backend engineer", "cloud engineer", "graduate software engineer"])
+        self.assertEqual(src._search_terms(terms, "Brussels"), terms)
+
+    def test_entry_conditions_survive_truncation(self):
+        for clause in ("No sponsorship. French C1 is mandatory.",
+                       "En az 5 yıl Python tecrübesi zorunlu.",
+                       "Use of AI will disqualify your application."):
+            for offset in (0, 1450, 2450, 3570, 5900):
+                text = "a"*offset + clause + "b"*(6000-offset)
+                excerpt = Job._smart_truncate(text)
+                self.assertLessEqual(len(excerpt), 4000)
+                self.assertIn(clause, excerpt)
+
     def test_job_smart_truncate_short_and_long_description(self):
         short_desc = "Short description with Requirements: Python"
         short_job = Job(
@@ -870,6 +888,36 @@ class TestPhaseBSources(unittest.TestCase):
         self.assertEqual(producer.publish_batch(jobs), (4, 2))
         self.assertEqual([c.args[1]["external_id"] for c in client.xadd.call_args_list],
                          ["1", "2", "4", "5"])
+
+    def test_same_id_changed_description_is_reassessed_on_next_scan(self):
+        seen = set()
+        client = MagicMock()
+        client.sismember.return_value = False
+
+        def set_once(key, value, *, nx, ex):
+            if key in seen:
+                return False
+            seen.add(key)
+            return True
+
+        client.set.side_effect = set_once
+        client.delete.side_effect = lambda *keys: seen.difference_update(keys)
+        producer = RedisProducer(client, "jobs:raw", "jobs:seen")
+        job = Job("ats", "1", "https://example.org/1", "Go Developer", "A", description="Go")
+        self.assertTrue(producer.publish(job))
+        job.description = " GO  "
+        self.assertFalse(producer.publish(job))
+        job.description = "Go. French C1 required."
+        client.xadd.side_effect = RuntimeError("stream unavailable")
+        with self.assertRaises(RuntimeError):
+            producer.publish(job)
+        client.xadd.side_effect = None
+        self.assertTrue(producer.publish(job))
+        fields = client.xadd.call_args.args[1]
+        self.assertIn("jobs:seen:" + fields["dedup_hash"], seen)
+        self.assertFalse(producer.publish(job))
+        job.source = "other"
+        self.assertFalse(producer.publish(job))
 
     def test_content_hash_uses_description_before_truncation(self):
         job = Job("ats", "1", "https://example.org/1", "Backend", "A",

@@ -14,6 +14,15 @@ from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 
+# Uzun ilandaki kritik şartları, şartın öncesindeki "isteğe bağlı" bağlamıyla koru.
+_ELIGIBILITY = re.compile(
+    r"sponsor|work (?:authori[sz]ation|permit)|right to work|authori[sz]ed to work|"
+    r"citizenship|çalışma izni|vatandaşlık|\d+\s*\+?\s*(?:years?|yrs?|yıl)|"
+    r"french|dutch|german|fransızca|almanca|deadline|start date|başlangıç tarihi|"
+    r"AI.generated|own words|use of AI|generative AI", re.I,
+)
+
+
 @dataclass
 class Job:
     # ── Zorunlu alanlar ──────────────────────────────────────────────────────
@@ -91,13 +100,38 @@ class Job:
             return text
         if tail <= 0:
             return text[:max_len]
-        return f"{text[:head]}\n...\n{text[-tail:]}"
+        marker = "\n...\n"
+        pieces: list[str] = []
+        # Aktarılan metnin ortasından en fazla 1000 karakter. Pencere uçlarını
+        # birleştirerek komşu koşulların tekrarını ve yapay cümleleri önle.
+        if not _ELIGIBILITY.search(text, max(0, head - 100), len(text)-tail+100):
+            return f"{text[:head]}{marker}{text[-tail:]}"
+        # Önce en eski ve son bölüm için sabit yer ayır, açılan aralığı yeniden tara.
+        prefix = min(head, 1150)
+        suffix = min(tail, 1750)
+        budget = max_len - prefix - suffix - 2 * len(marker)
+        end = prefix
+        for match in _ELIGIBILITY.finditer(text):
+            if match.end() < prefix-80 or match.start() > len(text)-suffix+80:
+                continue
+            left, right = max(end, match.start()-80), min(len(text)-suffix, match.end()+100)
+            if right <= left:
+                continue
+            section = text[left:right]
+            if left > end:
+                section = marker + section
+            if len(section) > budget:
+                break
+            pieces.append(section)
+            end = right
+            budget -= len(section)
+        return text[:prefix] + "".join(pieces) + (marker if end < len(text)-suffix else "") + text[-suffix:]
 
     def to_redis_fields(self) -> dict[str, str]:
         """
         Redis XADD için flat string dict üretir.
         Redis Streams tüm değerleri string olarak saklar.
-        Description 4000 karakterden uzunsa ilk 1500 + son 2450 karakter korunarak akıllı kesilir.
+        Description 4000 karakterden uzunsa baş, son ve kritik şart pencereleri korunur.
         """
         return {
             "source":       self.source,

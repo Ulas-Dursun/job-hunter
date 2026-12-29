@@ -7,6 +7,7 @@ const STATE = {
     boardStatus: '',
     viewMode: 'feed',   // 'feed' | 'kanban'
     categories: [],
+    companies: [], pinned: [], pinnedOnly: false,
     onlyRelevant: true, // Default: hide noise (< 5.0 or skip)
     search: '',
     kanbanCity: '',
@@ -104,10 +105,10 @@ const API = {
     getJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, {}, 'İlan detayı alınamadı'),
     getStats: () => requestJSON('/api/stats', {}, 'İstatistikler yüklenemedi'),
     getMarketSkills: (days = 30) => requestJSON(`/api/market-skills?days=${encodeURIComponent(days)}`, {}, 'Piyasa yetenek analizi alınamadı'),
-    updateStatus: (id, status) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/status`, {
+    updateStatus: (id, status, reason) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status })
+        body: JSON.stringify({ status, skip_reason: reason })
     }, 'Durum güncellenemedi'),
     updateTracking: (id, payload) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/tracking`, {
         method: 'PATCH',
@@ -158,7 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (document.hidden || isLoadingJobs || draggedJobId || polling) return
         polling = true
         try {
-            if (++checks >= 4 || JSON.stringify(await API.getStats()) !== JSON.stringify(STATE.stats)) {
+            if (++checks >= 4 || JSON.stringify(await API.getStats()) !== lastStatsSnapshot) {
                 if (document.hidden || isLoadingJobs || draggedJobId) return
                 checks = 0
                 await load(false)
@@ -172,6 +173,28 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(poll, 30000)
     document.addEventListener('visibilitychange', poll)
 })
+
+let lastStatsSnapshot = ''
+let sourceRequest = 0
+async function refreshSources() {
+    const version = ++sourceRequest
+    try {
+        const payload = await requestJSON('/api/source-status', {}, 'Tarama bilgisi alınamadı')
+        if (version !== sourceRequest) return
+        const rows = Array.isArray(payload.sources) ? payload.sources : []
+        const details = document.getElementById('scan-status')
+        details.hidden = !rows.length
+        const names = {failed:'Hata', completed:'Tamamlandı', empty:'Sonuç yok'}
+        document.getElementById('scan-report').innerHTML = rows.map(item => {
+            const time = parseValidDate(item.at)?.toLocaleString('tr-TR') || '—'
+            return `<div><strong>${escapeHtml(item.name)}</strong> · ${escapeHtml(time)} · ${names[item.status] || 'Bilinmiyor'} · ${Number(item.queued)||0} kuyrukta</div>`
+        }).join('')
+        const failures = rows.filter(r => r.status === 'failed').length
+        document.getElementById('scan-label').textContent = 'Kaynaklar' + (failures ? ' · ' + failures + ' hata' : '')
+    } catch (_) {
+        if (version === sourceRequest) document.getElementById('scan-status').hidden = true
+    }
+}
 
 async function load(showLoading = false) {
     if (isLoadingJobs) return
@@ -188,7 +211,11 @@ async function load(showLoading = false) {
         if (revision !== jobsRevision || (!showLoading && draggedJobId)) return
 
         STATE.rawJobs = jobsRes.jobs || []
+        lastStatsSnapshot = JSON.stringify(statsRes)
         STATE.stats = statsRes
+        recomputeStatsFromRawJobs()
+        updateSourceRecency()
+        refreshSources()
         
         updateStatsNavbar()
         applyFilters(showLoading)
@@ -263,6 +290,10 @@ function restoreFilters() {
         const prefs = JSON.parse(localStorage.getItem(preferenceKey))
         if (!prefs) return
         STATE.categories = filterKeys.filter(key => Array.isArray(prefs.categories) && prefs.categories.includes(key))
+        for (const key of ['companies', 'pinned']) {
+            if (Array.isArray(prefs[key])) STATE[key] = [...new Set(prefs[key].filter(name => typeof name === 'string' && name))]
+        }
+        STATE.pinnedOnly = prefs.pinnedOnly === true
         if (typeof prefs.onlyRelevant === 'boolean') STATE.onlyRelevant = prefs.onlyRelevant
         for (const [key, id] of Object.entries(selectIds)) {
             if ([...document.getElementById(id).options].some(opt => opt.value === prefs[key])) STATE[key] = prefs[key]
@@ -270,17 +301,101 @@ function restoreFilters() {
     } catch { /* Browser storage may be unavailable. */ }
 }
 
+function renderCompanies() {
+    const chosen = new Set(STATE.companies)
+    const favorites = new Set(STATE.pinned)
+    document.getElementById('company-total').textContent = chosen.size ? '(' + chosen.size + ')' : ''
+    document.getElementById('pinned-count').textContent = favorites.size
+    document.getElementById('pinned-only').setAttribute('aria-pressed', String(STATE.pinnedOnly))
+    if (!document.getElementById('company-picker').open) return
+    const list = document.getElementById('company-list')
+    const query = lowerText(document.getElementById('company-query').value).trim()
+    const names = [...new Set([...STATE.rawJobs.map(j => j.company).filter(Boolean), ...chosen, ...favorites])]
+        .filter(name => lowerText(name).includes(query)).sort((a,b) => a.localeCompare(b,'tr'))
+    list.innerHTML = names.map(name => {
+        const label = escapeHtml(name)
+        return `<div class="j-flex"><button type="button" class="j-truncate" data-company="${label}" aria-pressed="${chosen.has(name)}" title="${label}"><span aria-hidden="true">${chosen.has(name) ? '✓' : '○'}</span><span class="j-truncate">${label}</span></button><button type="button" data-pin="${label}" aria-label="${label} şirketini takip et" aria-pressed="${favorites.has(name)}">${favorites.has(name) ? '★' : '☆'}</button></div>`
+    }).join('') || 'Şirket bulunamadı'
+}
+
+function chooseCompany(name, pin = false) {
+    const key = pin ? 'pinned' : 'companies'
+    const previous = STATE[key]
+    STATE[key] = previous.includes(name) ? previous.filter(n => n !== name) : [...previous, name]
+    if (!pin || !STATE.pinned.length) STATE.pinnedOnly = false
+    applyFilters()
+}
+
+function toggleCompanyMode() {
+    if (!STATE.pinned.length) {
+        document.getElementById('company-picker').open = true
+        renderCompanies()
+        return toast('Takip etmek için şirketin yanındaki yıldızı seç.')
+    }
+    STATE.companies = []
+    STATE.pinnedOnly = !STATE.pinnedOnly
+    applyFilters()
+}
+
+function applyRegionView(region) {
+    clearTimeout(searchTimer)
+    if (STATE.viewMode !== 'feed') setViewMode('feed')
+    Object.assign(STATE,{categories:[region], companies:[], pinnedOnly:false, action:'', status:'new', feedStatus:'new',
+        onlyRelevant:true, search:'', sort:'fresh_score', maxAgeHours:region === 'eu' ? '72' : '168'})
+    document.getElementById('search-input').value = ''
+    document.getElementById('company-query').value = ''
+    applyFilters()
+}
+
+function clearCompanies() {
+    STATE.companies = []
+    STATE.pinnedOnly = false
+    document.getElementById('company-query').value = ''
+    applyFilters()
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('company-picker').addEventListener('toggle', renderCompanies)
+    const box = document.getElementById('company-list')
+    box.addEventListener('click', e => {
+        const item = e.target.closest('button')
+        if (!item) return
+        const name = item.dataset.pin || item.dataset.company
+        const scroll = box.scrollTop
+        chooseCompany(name, Boolean(item.dataset.pin))
+        box.scrollTop = scroll
+        Array.from(box.querySelectorAll('button')).find(b => b.dataset.pin === item.dataset.pin && b.dataset.company === item.dataset.company)?.focus({preventScroll:true})
+    })
+})
+
+function updateSourceRecency() {
+    const line = document.getElementById('source-recency')
+    const latest = new Map()
+    for (const j of STATE.rawJobs) {
+        const ts = parseValidDate(j.scraped_at)?.getTime()
+        if (ts && ts > (latest.get(j.source) || 0)) latest.set(j.source,ts)
+    }
+    line.hidden = !latest.size
+    if (line.hidden) return
+    const last = Math.max(...latest.values())
+    const age = Math.max(0, Date.now()-last)/3600000
+    line.dataset.stale = String(age >= 72)
+    line.textContent = 'Son eklenen kayıt · ' + formatRelativeAge(age) + (age >= 72 ? ' · Son taramayı kontrol et' : '')
+    line.title = [...latest].map(([name,t]) => name + ' · ' + new Date(t).toLocaleString('tr-TR')).join('\n')
+}
+
 function syncControls() {
     const board = STATE.viewMode === 'kanban'
     const status = board ? STATE.feedStatus : STATE.status
     const { categories, onlyRelevant, action, maxAgeHours, sort } = STATE
     try {
-        localStorage.setItem(preferenceKey, JSON.stringify({ categories, onlyRelevant, action, status, maxAgeHours, sort }))
+        localStorage.setItem(preferenceKey, JSON.stringify({ categories, onlyRelevant, action, status, maxAgeHours, sort, companies: STATE.companies, pinned: STATE.pinned, pinnedOnly: STATE.pinnedOnly }))
     } catch { /* Keep the filters usable for this session. */ }
     for (const [key, id] of Object.entries(selectIds)) document.getElementById(id).value = STATE[key]
     document.getElementById('relevance-btn').setAttribute('aria-pressed', String(onlyRelevant))
     document.querySelectorAll('[data-cat]').forEach(btn => btn.setAttribute('aria-pressed', String(categories.includes(btn.dataset.cat))))
-    const count = categories.length + [!onlyRelevant, STATE.status !== (board ? "" : "new"), action, maxAgeHours, board && STATE.kanbanCity, board && STATE.kanbanMinScore].filter(Boolean).length
+    renderCompanies()
+    const count = categories.length + [STATE.companies.length, STATE.pinnedOnly, !onlyRelevant, STATE.status !== (board ? "" : "new"), action, maxAgeHours, board && STATE.kanbanCity, board && STATE.kanbanMinScore].filter(Boolean).length
     document.getElementById('filter-indicator').textContent = count ? '(' + count + ')' : ''
     document.getElementById('view-title').textContent = board ? 'Takip panosu' : STATE.status === 'new' ? 'Yeni ilanlar' : 'İlanlar'
 }
@@ -307,8 +422,9 @@ function filterByCategories(jobs) {
 function isJuniorJob(j) {
     const t = lowerText(j.title)
     const d = (j.description || '').toLowerCase().slice(0, 1800)
+    if (hasWord(t, ['director','manager','principal','senior','sr','head','lead','staff','kıdemli','müdür'])) return false
     const titleSignals = ['junior', 'graduate', 'new grad', 'entry level', 'entry-level', 'associate', 'trainee', 'yeni mezun', 'genç yetenek', 'mt programı', 'uzman yardımcısı', 'jr.', 'jr ', 'young graduate']
-    if (titleSignals.some(s => t.includes(s))) return true
+    if (titleSignals.some(s => s === 'graduate' ? hasWord(t, [s]) : t.includes(s))) return true
     const descSignals = ['0-2 years', '0-1 years', '0-2 yıl', '0-1 yıl', '1-2 years', 'new graduate', 'recent graduate', 'entry-level', 'entry level']
     return descSignals.some(s => d.includes(s))
 }
@@ -326,9 +442,10 @@ function hasWord(text, words) {
 
 function isBackendJob(j) {
     const t = lowerText(j.title)
-    const rf = (j.role_family || '').toLowerCase()
+    if (hasWord(t, ['frontend','front-end','front end','ui','ux','ios','android','mobile','qa','quality','test','testing','sales','mechanical','electrical','hardware','embedded','network','design','support','security','civil','product manager','business development'])) return false
+    if (hasWord(t, ['backend','back-end','back end','fullstack','full-stack','full stack'])) return true
     if (isDevopsJob(j) || isDataJob(j)) return false
-    return hasWord(t, ['backend', 'back-end', 'software', 'developer', 'engineer', 'golang', 'go developer', 'go engineer', 'java', 'python', 'yazılım', 'geliştirici', 'mühendisi']) || rf === 'primary'
+    return hasWord(t, ['software', 'developer', 'golang', 'go engineer', 'java', 'python', 'yazılım', 'geliştirici'])
 }
 
 function isDevopsJob(j) {
@@ -384,6 +501,9 @@ function applyFilters(resetPage = true) {
     if (STATE.onlyRelevant) {
         list = list.filter(passesRelevantFilter)
     }
+
+    const employers = new Set(STATE.pinnedOnly ? STATE.pinned : STATE.companies)
+    if (employers.size || STATE.pinnedOnly) list = list.filter(j => employers.has(j.company))
 
     // 2. Search Filter (title, company, location, source, skills, missing skills, description)
     if (STATE.search.trim()) {
@@ -441,6 +561,8 @@ function applyFilters(resetPage = true) {
     } else if (STATE.sort === 'fresh_score') {
         const nowMs = Date.now()
         list.sort((a, b) => {
+            const order = opportunityTier(a,nowMs) - opportunityTier(b,nowMs)
+            if (order) return order
             const scoreA = (a.match_score || 0) + getFreshnessBoost(a, nowMs)
             const scoreB = (b.match_score || 0) + getFreshnessBoost(b, nowMs)
             if (scoreB !== scoreA) return scoreB - scoreA
@@ -529,15 +651,17 @@ function renderJobCard(j) {
     const scoreColor = score >= 7.5 ? '#69ddbd' : score >= 5 ? '#b6abff' : '#b6c0d3'
     const meta = SOURCE_META[j.source]?.label || j.source || ''
     const date = getEffectiveDate(j)
-    const age = date ? formatRelativeAge(Math.max(0, Date.now() - date.getTime()) / 3600000) : ''
+    const age = date ? (j.posted_at ? '' : 'Görüldü · ') + formatRelativeAge(Math.max(0, Date.now() - date.getTime()) / 3600000) : ''
     const tracking = renderTrackingBadges(j)
     const skills = (j.skill_overlap || []).slice(0, 4).map(s => `<span>${escapeHtml(s)}</span>`)
     if (j.missing_skills?.length) skills.push(`<span class="j-warn" title="${escapeHtml(j.missing_skills.join(', '))}">${j.missing_skills.length} eksik</span>`)
     const status = j.status || 'new'
     const newJob = status === 'new'
+    const pending = pendingStatuses.has(j.id)
     const next = {new: 'applied', applied: 'interview', interview: 'offer'}[status]
     const action = {new: 'Başvurdum', applied: 'Mülakat', interview: 'Teklif'}[status]
-    const flags = j.red_flags || []
+    const flags = [...(j.red_flags || [])]
+    if (date && Date.now() - date.getTime() > 14 * 86400000 && newJob) flags.push('İlanın hâlâ açık olduğunu kontrol et')
     return `
     <article class="j-card" id="card-${id}">
         <div class="j-flex j-card-head">
@@ -559,11 +683,17 @@ function renderJobCard(j) {
         ${flags.length ? `<div class="j-truncate text-xs text-amber-300" title="${escapeHtml(flags.join(' · '))}">Dikkat · ${escapeHtml(flags[0])}</div>` : ''}
         ${tracking ? `<div class="flex flex-wrap gap-1">${tracking}</div>` : ''}
         <footer class="j-flex j-actions">
-            ${newJob ? `<button class="j-btn j-plain" onclick="updateJobStatus('${id}', 'skipped')">Geç</button>` :
-                `<select class="j-select" aria-label="Durum" onchange="updateJobStatus('${id}',this.value)">
+            <span role="status" class="text-xs text-cyan-300 empty:sr-only">${pending ? 'Kaydediliyor…' : ''}</span>
+            ${newJob ? `<select data-status-action ${pending ? 'disabled' : ''} class="j-select" style="width:68px" aria-label="İlanı geç" title="Sadece Alanım değil seçimi rol tercihlerini etkiler" onchange="const reason=this.value; this.selectedIndex=0; updateJobStatus('${id}', 'skipped', reason)">
+                <option disabled selected value="none">Geç</option>
+                <option value="">Sadece geç</option><option value="closed">İlan kapanmış</option>
+                <option value="timing">Tarih uymuyor</option><option value="permit">Çalışma izni</option>
+                <option value="seniority">Kıdem uymuyor</option><option value="role">Alanım değil</option>
+            </select>` :
+                `<select data-status-action ${pending ? 'disabled' : ''} class="j-select" aria-label="Durum" onchange="updateJobStatus('${id}',this.value)">
                     ${KANBAN_COLUMNS.map(c => `<option value="${c.id}" ${c.id === status ? 'selected' : ''}>${c.label}</option>`).join('')}
                 </select>`}
-            ${next ? `<button class="j-btn" onclick="updateJobStatus('${id}', '${next}')"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>${action}</button>` : ''}
+            ${next ? `<button data-status-action ${pending ? 'disabled' : ''} class="j-btn" onclick="updateJobStatus('${id}', '${next}')"><svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>${action}</button>` : ''}
             <button class="j-btn j-spacer" onclick="openDetailModal('${id}')">Detay</button>
             <a class="j-btn j-primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer">İlana git<svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
         </footer>
@@ -640,7 +770,7 @@ function openDetailModal(id) {
     const j = STATE.rawJobs.find(x => x.id === id)
     if (!j) return
     STATE.selectedJob = j
-    document.getElementById('modal-status-select').disabled = pendingStatuses.has(id)
+    syncStatusPending(id)
 
     const meta = SOURCE_META[j.source] || { label: j.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
     const score = j.match_score || 0
@@ -782,6 +912,14 @@ function openDetailModal(id) {
         outreachBtnText.textContent = j.has_cold_outreach ? 'Outreach Görüntüle' : 'Outreach'
     }
 
+    if (j.own_words) {
+        tailorBtn.disabled = true
+        outreachBtn.disabled = true
+        tailorBtnText.textContent = 'Kendi ifadelerinle yaz'
+        outreachBtn.title = 'İşveren otomatik metne izin vermiyor'
+    } else {
+        outreachBtn.title = ''
+    }
     previousFocus = document.activeElement
     document.getElementById('detail-modal').classList.remove('hidden')
     setBackgroundInert(true)
@@ -793,14 +931,14 @@ function openDetailModal(id) {
 
 async function preloadModalKits(j) {
     if (!j) return
-    if (j.has_tailored) {
+    if (j.has_tailored && !j.own_words) {
         await generateTailoredAssets(false, 'letter')
     }
     if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_interview_prep) {
         const shouldFocusInterview = !j.has_tailored || j.status === 'interview'
         await generateInterviewPrep(false, shouldFocusInterview)
     }
-    if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_cold_outreach) {
+    if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_cold_outreach && !j.own_words) {
         await generateColdOutreach(false, false)
     }
 }
@@ -1583,13 +1721,14 @@ function renderKanbanCard(j) {
     const locInfo = formatLocationBadge(j.location)
     const overlapTags = (j.skill_overlap || []).slice(0, 3)
     const safeId = safeJsId(j.id)
+    const pending = pendingStatuses.has(j.id)
     const freshnessBadge = formatFreshnessBadge(j)
     const trackingBadges = renderTrackingBadges(j, true)
 
     return `
     <div id="kanban-card-${safeId}"
          class="kanban-card bg-dark-card border border-dark-border hover:border-cyan-500/50 rounded-xl p-3 space-y-2 relative shadow-md group"
-         draggable="true"
+         draggable="${!pending}"
          ondragstart="onKanbanDragStart(event, '${safeId}')"
          ondragend="onKanbanDragEnd(event)">
         
@@ -1621,7 +1760,8 @@ function renderKanbanCard(j) {
         </div>` : ''}
 
         <div class="pt-2 border-t border-dark-border/80 flex items-center justify-between gap-1 mt-1 flex-wrap">
-            <select onchange="updateJobStatus('${safeId}', this.value)" onclick="event.stopPropagation()" class="text-[10px] px-1.5 py-1 rounded bg-dark-surface border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400 max-w-[91px]">
+            <span role="status" class="text-xs text-cyan-300 empty:sr-only">${pending ? 'Kaydediliyor…' : ''}</span>
+            <select data-status-action ${pending ? 'disabled' : ''} onchange="updateJobStatus('${safeId}', this.value)" onclick="event.stopPropagation()" class="text-[10px] px-1.5 py-1 rounded bg-dark-surface border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400 max-w-[91px]">
                 <option value="new" ${j.status === 'new' ? 'selected' : ''}>Yeni</option>
                 <option value="applied" ${j.status === 'applied' ? 'selected' : ''}>Başvuruldu</option>
                 <option value="interview" ${j.status === 'interview' ? 'selected' : ''}>Mülakat</option>
@@ -1632,15 +1772,15 @@ function renderKanbanCard(j) {
 
             <div class="flex items-center gap-1">
                 ${j.status === 'new' || !j.status ? `
-                    <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'applied')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="Başvuruldu olarak işaretle">
+                    <button data-status-action ${pending ? 'disabled' : ''} onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'applied')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="Başvuruldu olarak işaretle">
                         Başvurdum
                     </button>
                 ` : j.status === 'applied' ? `
-                    <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'interview')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="Mülakata taşı">
+                    <button data-status-action ${pending ? 'disabled' : ''} onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'interview')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="Mülakata taşı">
                         Mülakat
                     </button>
                 ` : j.status === 'interview' ? `
-                    <button onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'offer')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition" title="Teklif durumuna al">
+                    <button data-status-action ${pending ? 'disabled' : ''} onclick="event.stopPropagation(); updateJobStatus('${safeId}', 'offer')" class="px-1.5 py-1 rounded text-[10px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition" title="Teklif durumuna al">
                         Teklif
                     </button>
                 ` : ''}
@@ -1705,14 +1845,31 @@ function onKanbanDrop(e, targetStatus) {
 }
 
 // ── Update Job Status ─────────────────────────────────────────────
-async function updateJobStatus(id, newStatus) {
+function syncStatusPending(id) {
+    const pending = pendingStatuses.has(id)
+    const label = pending ? 'Kaydediliyor…' : ''
+    const safeId = safeJsId(id)
+    for (const prefix of ['card-', 'kanban-card-']) {
+        const card = document.getElementById(prefix + safeId)
+        if (!card) continue
+        card.querySelector('[role="status"]').textContent = label
+        card.querySelectorAll('[data-status-action]').forEach(el => { el.disabled = pending })
+        if (prefix === 'kanban-card-') card.draggable = !pending
+    }
+    if (STATE.selectedJob?.id === id) {
+        document.getElementById('modal-status-select').disabled = pending
+        document.getElementById('modal-status-label').textContent = label || 'Durum'
+    }
+}
+
+async function updateJobStatus(id, newStatus, reason) {
     if (pendingStatuses.has(id)) return
     pendingStatuses.add(id)
     const modalSelect = document.getElementById('modal-status-select')
-    if (STATE.selectedJob?.id === id && modalSelect) modalSelect.disabled = true
+    syncStatusPending(id)
     let result
     try {
-        result = await API.updateStatus(id, newStatus)
+        result = await API.updateStatus(id, newStatus, reason)
     } catch (err) {
         console.error('Durum güncellenemedi:', err)
         if (STATE.selectedJob?.id === id && modalSelect) modalSelect.value = STATE.selectedJob.status || 'new'
@@ -1721,7 +1878,7 @@ async function updateJobStatus(id, newStatus) {
         return
     } finally {
         pendingStatuses.delete(id)
-        if (STATE.selectedJob?.id === id && modalSelect) modalSelect.disabled = false
+        syncStatusPending(id)
     }
 
     jobsRevision++
@@ -1848,10 +2005,11 @@ function setSort(val) {
 function resetFilters() {
     clearTimeout(searchTimer)
     Object.assign(STATE, {
-        categories: [], search: '', action: '', maxAgeHours: '', onlyRelevant: true, sort: 'fresh_score',
+        categories: [], companies: [], pinnedOnly: false, search: '', action: '', maxAgeHours: '', onlyRelevant: true, sort: 'fresh_score',
         status: STATE.viewMode === 'kanban' ? '' : 'new', feedStatus: 'new', boardStatus: '',
         kanbanMinScore: 0, page: 1
     })
+    document.getElementById('company-query').value = ''
     document.getElementById('search-input').value = ''
     document.getElementById('kanban-min-score').value = '0'
     setKanbanCity('')
@@ -2226,9 +2384,19 @@ function parseValidDate(raw) {
 
 function getEffectiveDate(job) {
     if (!job) return null
-    return parseValidDate(job.effective_posted_at) ||
-           parseValidDate(job.posted_at) ||
-           parseValidDate(job.scraped_at)
+    const date = parseValidDate(job.effective_posted_at) || parseValidDate(job.posted_at) || parseValidDate(job.scraped_at)
+    return date && date.getTime() <= Date.now() + 3600000 ? date : null
+}
+
+// Güncellik yalnız sıralamayı değiştirir. Model puanını ve saklanan kararı değiştirmez.
+function opportunityTier(job, now) {
+    const date = getEffectiveDate(job)
+    const hours = date ? (now - date.getTime()) / 3600000 : Infinity
+    const group = hours < -1 ? 3 : hours < 24 ? 0 : hours < 72 ? 1 : hours < 168 ? 2 : 3
+    const decision = job.ai_action === 'skip' ? 2 : job.ai_action === 'watch' ? 1 : 0
+    // Üç haftalık bir ilanın puanı, bugün kontrol edilecek bir fırsatı gölgelemesin.
+    if (date && decision !== 2 && hours > 14 * 24) return 7 + decision / 2
+    return decision * 4 + group
 }
 
 function getFreshnessBoost(job, nowMs = Date.now()) {
@@ -2479,9 +2647,9 @@ function getFieldText(id) {
 function updateOutreachNoteCounter(text) {
     const counterEl = document.getElementById('outreach-note-counter')
     if (!counterEl) return
-    const len = (text || '').length
-    counterEl.textContent = `${len} / 300`
-    if (len > 300) {
+    const len = Array.from(text || '').length
+    counterEl.textContent = `${len} / 200`
+    if (len > 200) {
         counterEl.className = 'px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] text-rose-300'
     } else {
         counterEl.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'

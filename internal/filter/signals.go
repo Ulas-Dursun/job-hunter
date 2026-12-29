@@ -13,11 +13,13 @@ const maxAllowedMinYears = 4
 
 var (
 	// "5 years of experience", "4+ yrs ... experience", "3-5 years experience" (alt sınır alınır)
-	reYearsThenExp = regexp.MustCompile(`(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?(?:years?|yrs?|jahre[n]?|jaar|yıl|ans|års?|år)\b.{0,40}?(?:experience|erfahrung|ervaring|deneyim|expérience|erfaring)`)
+	reYearsThenExp = regexp.MustCompile(`(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b[^.!?;\n]{0,40}?(?:experience|erfahrung|ervaring|deneyim|tecrübe|expérience|erfaring)`)
 	// "experience of 4+ years", "Berufserfahrung von mindestens 5 Jahren"
-	reExpThenYears = regexp.MustCompile(`(?:experience|erfahrung|ervaring|deneyim|expérience|erfaring)\D{0,30}(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıl|ans|års?|år)\b`)
+	reExpThenYears = regexp.MustCompile(`(?:experience|erfahrung|ervaring|deneyim|tecrübe|expérience|erfaring)[^.!?;\n\d]{0,30}(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b`)
 	// "at least 5 years", "at least 5+ years", "minimum of 6 years", "mindestens 4 Jahre", "en az 5 yıl"
-	reMinYears = regexp.MustCompile(`(?:at least|minimum(?: of)?|min\.|mindestens|en az|minstens|au moins|mindst)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıl|ans|års?|år)\b`)
+	reMinYears       = regexp.MustCompile(`(?:at least|minimum(?: of)?|min\.|mindestens|en az|minstens|au moins|mindst)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b`)
+	reRequiredYears  = regexp.MustCompile(`(?:^|\b)(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?(?:years?|yrs?|yıl|yıllık)\s*(?:required|minimum|mandatory|şart|zorunlu)`)
+	reExperienceSoft = regexp.MustCompile(`\b(?:preferred|optional|desirable|ideally|bonus|nice[- ]to[- ]have|not (?:required|necessary|mandatory)|up to|a plus|is a bonus|maximum|tercih\w*|en fazla|avantaj|zorunlu de[ğg]il|şart de[ğg]il|tercihen)\b`)
 )
 
 // companyClaimPrefixes: sayının öncesindeki bağlamda geçerse ifade şirket/ekip tanıtımıdır
@@ -25,8 +27,8 @@ var (
 // adaydan istenen asgari şart değildir.
 var companyClaimPrefixes = []string{
 	"more than ", "nearly ", "almost ", "meer dan ", "plus de ", "mehr als ", "über ", "since ",
-	"our team", "the team", "team has", "team with", "team of", "we have", "we bring", "company has", "company with",
-	"with seniors", "senior engineers", "seniors having", "seniors with", "mentors with", "colleagues with",
+	"our team has", "our team brings", "our company", "firmamız", "şirketimiz", "ekibimiz", "team has", "team with", "team of", "we have", "we bring", "company has", "company with",
+	"with seniors", "with senior engineers", "alongside senior", "your mentor", "seniors having", "seniors with", "mentors with", "colleagues with",
 	"leaders with", "experts with", "combined ", "collective ", "founded ", "established ", "backed by",
 }
 
@@ -36,7 +38,7 @@ var companyClaimPrefixes = []string{
 func minYearsRequired(descLower string) int {
 	minFound := 0
 	found := false
-	for _, re := range []*regexp.Regexp{reYearsThenExp, reExpThenYears, reMinYears} {
+	for _, re := range []*regexp.Regexp{reYearsThenExp, reExpThenYears, reMinYears, reRequiredYears} {
 		for _, loc := range re.FindAllStringSubmatchIndex(descLower, -1) {
 			n, err := strconv.Atoi(descLower[loc[2]:loc[3]])
 			if err != nil || n < 0 || n > 12 {
@@ -47,6 +49,10 @@ func minYearsRequired(descLower string) int {
 				from = 0
 			}
 			contextBefore := descLower[from:loc[2]]
+			contextBefore = contextBefore[strings.LastIndexAny(contextBefore, ".!?;\n")+1:]
+			if reExperienceSoft.MatchString(extractSentenceWindow(descLower, loc[0], loc[1])) {
+				continue
+			}
 			claim := false
 			for _, p := range companyClaimPrefixes {
 				if strings.Contains(contextBefore, p) {
@@ -69,9 +75,17 @@ func minYearsRequired(descLower string) int {
 	return minFound
 }
 
+// RequiredYears ve RequiresLanguage, ucuz ön filtreyle son puanlamada aynı kuralları kullanır.
+func RequiredYears(text string) int { return minYearsRequired(normalizeLower(text)) }
+func RequiresLanguage(text string) bool {
+	_, blocked := hasLanguageBarrier(normalizeLower(text))
+	return blocked
+}
+
 // languageBarrierPatterns: aday İngilizce (C1/C2) + Türkçe (ana dil) + Almanca (başlangıç) bilir.
 // Almanca/Felemenkçe/Fransızca'yı zorunlu kılan ifadeler (aşağıdaki yumuşatıcı kelimeler yoksa) red sebebidir.
 var languageBarrierPatterns = []string{
+	"almanca zorunlu", "fransızca zorunlu", "ileri düzey almanca şart", "ileri düzey fransızca şart",
 	"fluent german", "fluent in german", "german fluent", "german required", "german is required",
 	"fluent dutch", "fluent in dutch", "dutch fluent", "dutch speaking", "dutch required", "dutch is required",
 	"fluent french", "fluent in french", "french fluent", "french required", "french is required",
@@ -91,7 +105,7 @@ var languageBarrierPatterns = []string{
 // gibi çift dilli zorunlu ilanlarda "english" kelimesi bariyeri yanlışlıkla devre dışı bırakır.
 var languageSoftWords = []string{
 	"plus", "advantage", "nice to have", "nice-to-have", "preferred", "desirable", "bonus", "beneficial",
-	"optional", "not required", "nicht erforderlich", "niet vereist",
+	"optional", "not required", "a plus", "asset", "tercihen", "tercih sebebi", "şart değil", "nicht erforderlich", "niet vereist",
 	"pas requis", "non requis", "pas nécessaire", "pas obligatoire",
 	"not mandatory", "not a requirement", "don't need",
 	"no french required", "no dutch required", "no german required", "no danish required",

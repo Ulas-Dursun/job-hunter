@@ -140,6 +140,15 @@
         .jh .j-sidebar .j-select{display:block;width:100%;height:34px;background:#181e29;margin-top:8px;padding:0 6px}
         .jh .j-sidebar .j-section:first-of-type{margin-top:13px}
         .jh #filter-indicator{color:var(--accent);font-size:12px}
+        .jh .j-company-list{max-height:172px;overflow:auto;margin:7px 0}
+        .jh .j-company-list button{display:flex;align-items:center;text-align:left;gap:7px;font-size:12px;min-height:30px;min-width:0}
+        .jh .j-company-list button:first-child{flex:1}
+        .jh .j-company-list button:last-child{padding:2px 6px;color:#9ea9bb;font-size:16px}
+        .jh .j-company-list button[aria-pressed=true]{color:#c8b9ff}
+        .jh .j-company-list button:last-child[aria-pressed=true]{color:#fbd289}
+        .jh .j-company-list input{accent-color:#ad91ff}
+        .jh #source-recency{font-size:12px;line-height:1.6;color:var(--hint);margin-bottom:12px}
+        .jh #source-recency[data-stale=true]{color:#f3ca89}
         .jh .j-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
         .jh .j-card{display:flex;flex-direction:column;gap:13px;border-radius:13px;background:var(--surface);border:1px solid var(--line);padding:18px 18px 13px;min-width:0;transition:border-color .15s}
         .jh .j-card:hover{border-color:#48546b}
@@ -269,8 +278,19 @@
                     <button class="j-flex j-facet" data-cat="devops" onclick="setCategory('devops')" aria-pressed="false">Cloud / DevOps<span id="count-devops"></span></button>
                     <button class="j-flex j-facet" data-cat="data" onclick="setCategory('data')" aria-pressed="false">Data<span id="count-data"></span></button>
                     <h2 class="j-section">Bölge</h2>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap">
+                        <button class="j-link" title="Filtreleri Avrupa ve son 3 gün olarak değiştir" onclick="applyRegionView('eu')">Avrupa · 3 gün</button>
+                        <button class="j-link" title="Filtreleri Türkiye ve son 7 gün olarak değiştir" onclick="applyRegionView('tr')">TR · 7 gün</button>
+                    </div>
                     <button class="j-flex j-facet" data-cat="tr" onclick="setCategory('tr')" aria-pressed="false">Türkiye<span id="count-tr"></span></button>
                     <button class="j-flex j-facet" data-cat="eu" onclick="setCategory('eu')" aria-pressed="false">Avrupa<span id="count-eu"></span></button>
+                    <details id="company-picker">
+                        <summary class="j-section" style="cursor:pointer">Şirketler <span id="company-total"></span></summary>
+                        <input type="search" id="company-query" class="j-select" oninput="renderCompanies()" placeholder="Şirket bul" aria-label="Şirket bul">
+                        <div id="company-list" class="j-company-list"></div>
+                        <button class="j-link" type="button" onclick="clearCompanies()">Seçimi temizle</button>
+                    </details>
+                    <button class="j-flex j-facet" id="pinned-only" aria-pressed="false" onclick="toggleCompanyMode()">Takip ettiklerim<span id="pinned-count"></span></button>
                     <h2 class="j-section">Kaynak</h2>
                     <button class="j-flex j-facet" data-cat="ats" onclick="setCategory('ats')" aria-pressed="false">Doğrudan ATS<span id="count-ats"></span></button>
                     <h2 class="j-section">İlan</h2>
@@ -286,6 +306,13 @@
                 </details>
             </aside>
             <div style="min-width:0">
+                <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;font-size:12px">
+                    <div id="source-recency" aria-live="polite" hidden></div>
+                    <details id="scan-status" hidden style="margin-bottom:10px;color:var(--hint)">
+                        <summary id="scan-label" style="cursor:pointer">Kaynaklar</summary>
+                        <div id="scan-report" style="padding:8px 0;line-height:1.8"></div>
+                    </details>
+                </div>
         <!-- 2b. COLLAPSIBLE SKILL-GAP MARKET ANALYTICS PANEL -->
         <section id="market-skills-panel" class="hidden bg-dark-surface border border-cyan-500/25 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-dark-border pb-3">
@@ -636,7 +663,7 @@
                         <div class="p-3.5 rounded-xl bg-black/40 border border-dark-border space-y-2">
                             <div class="flex items-center justify-between gap-2">
                                 <div class="font-semibold text-cyan-400 text-[11px] flex items-center gap-1.5"> LinkedIn Bağlantı Notu (Connection Note)
-                                    <span id="outreach-note-counter" class="px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400">0 / 300</span>
+                                    <span id="outreach-note-counter" class="px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400">0 / 200</span>
                                 </div>
                                 <button onclick="copyOutreachField('note', this)" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-dark-surface border border-dark-border text-dark-text hover:text-cyan-300 hover:border-cyan-500/40 transition">
                                     Kopyala
@@ -699,7 +726,7 @@
                     </button>
                     <!-- Status Selector inside Modal -->
                     <div class="flex items-center gap-1.5 text-xs">
-                        <span class="text-dark-textMuted text-[11px]">Durum:</span>
+                        <label for="modal-status-select" class="text-dark-textMuted text-[11px]"><span id="modal-status-label" role="status">Durum</span></label>
                         <select id="modal-status-select" onchange="onModalStatusChange(this.value)" class="text-xs px-2.5 py-1.5 rounded-lg bg-dark-surface border border-dark-border text-dark-text focus:outline-none focus:border-cyan-400">
                             <option value="new">Yeni</option>
                             <option value="applied">Başvurdum</option>

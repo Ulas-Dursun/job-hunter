@@ -155,6 +155,18 @@ class JobSpySource(BaseSource):
                 primary_markers.add(head)
         return any(marker in loc_lower for marker in primary_markers)
 
+    def _search_terms(self, keywords: list[str], location: str) -> list[str]:
+        limit = self._secondary_keywords_limit
+        if limit <= 0 or self._is_primary_location(location) or len(keywords) <= limit:
+            return keywords
+        # Kullanıcının tanımladığı aramaları yeniden sırala, istek sayısını artırma.
+        priority = ("graduate software engineer", "junior backend engineer",
+                    "backend engineer", "cloud engineer", "junior software engineer",
+                    "software engineer", "data engineer")
+        rank = {term: idx for idx, term in enumerate(priority)}
+        selected = sorted(range(len(keywords)), key=lambda i: rank.get(normalize_text(keywords[i]), len(rank)))[:limit]
+        return [keywords[i] for i in sorted(selected)]
+
     def fetch(
         self,
         keywords: list[str],
@@ -175,11 +187,7 @@ class JobSpySource(BaseSource):
                 break
 
             is_tr = resolve_indeed_country(loc, self._country_indeed) == "Turkey"
-            loc_keywords = (
-                keywords
-                if self._is_primary_location(loc) or self._secondary_keywords_limit <= 0
-                else keywords[: self._secondary_keywords_limit]
-            )
+            loc_keywords = self._search_terms(keywords, loc)
 
             for keyword in loc_keywords:
                 if self._all_circuits_open():

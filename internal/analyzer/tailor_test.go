@@ -355,8 +355,8 @@ func TestParseResult_ScoreBreakdownClampingAndZeroPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseResult failed: %v", err)
 	}
-	if res.MatchScore != 10.0 {
-		t.Errorf("expected MatchScore clamped to 10.0, got %v", res.MatchScore)
+	if res.MatchScore != 3.5 || res.Action != "skip" {
+		t.Errorf("ineligible location must override an out-of-range score, got %v/%s", res.MatchScore, res.Action)
 	}
 	if res.ScoreBreakdown == nil {
 		t.Fatalf("expected ScoreBreakdown to be non-nil")
@@ -578,8 +578,8 @@ func TestBuildPrompt_ChainOfThoughtFitStrategyOrder(t *testing.T) {
 		t.Errorf("expected CoT JSON field order (fit_strategy first), got indices: fit=%d cover=%d summary=%d exp=%d proj=%d skills=%d ats=%d",
 			idxFit, idxCover, idxSummary, idxExp, idxProj, idxSkills, idxATS)
 	}
-	if !strings.Contains(prompt, "CHAIN-OF-THOUGHT FIT STRATEGY") {
-		t.Errorf("expected CHAIN-OF-THOUGHT FIT STRATEGY instruction in tailor prompt")
+	if !strings.Contains(prompt, "EVIDENCE-BASED FIT STRATEGY") {
+		t.Errorf("expected EVIDENCE-BASED FIT STRATEGY instruction in tailor prompt")
 	}
 }
 

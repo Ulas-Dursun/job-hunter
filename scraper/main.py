@@ -7,7 +7,11 @@ okur ve Redis Streams (jobs:raw) kuyruğuna atomik tekilleştirme ile yazar.
 
 import argparse
 import inspect
+import json
 import logging
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 import time
 
 import redis
@@ -39,32 +43,61 @@ def filter_sources_by_arg(sources: list, sources_arg: str) -> list:
     return [source for source in sources if source.name.lower() in selected]
 
 
-def run_cycle(cfg: dict, sources: list, producer: RedisProducer) -> tuple[int, int]:
+def _record_status(directory: Path, name: str, fetched: int, queued: int, failed: bool) -> None:
+    """Kaynak başına son deneme. Boş liste alt servislerin sağlıklı olduğunu göstermez."""
+    if name not in {"ats", "jobspy", "eurocontrol", "arbeitnow", "techcareer", "coderspace", "kariyer_net"}:
+        return
+    record = {
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "status": "failed" if failed else "completed" if fetched else "empty",
+        "queued": queued,
+        "fetched": fetched,
+    }
+    tmp = None
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as file:
+            tmp = Path(file.name)
+            json.dump(record, file)
+        tmp.replace(directory / f"{name}.json")
+    except OSError:
+        logger.warning("could not save source status for %s", name)
+        if tmp:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def run_cycle(cfg: dict, sources: list, producer: RedisProducer, *, status_dir: Path | None = None) -> tuple[int, int]:
     """Tek bir tarama döngüsü yürütür ve (yayınlanan, atlanan) sayılarını döner."""
     total_published = 0
     total_skipped = 0
 
     for source in sources:
         source_cfg = cfg["sources"].get(source.name, {})
+        published = skipped = fetched = 0
+        failed = False
         try:
             supports_on_batch = isinstance(source, JobSpySource) or (
                 "on_batch" in inspect.signature(source.fetch).parameters
             )
             if supports_on_batch:
-                stream_published = 0
-                stream_skipped = 0
 
                 def _on_batch(batch: list) -> None:
-                    nonlocal stream_published, stream_skipped
+                    nonlocal published, skipped, fetched, failed
+                    fetched += len(batch)
                     try:
                         pub, skip = producer.publish_batch(batch)
-                        stream_published += pub
-                        stream_skipped += skip
+                        published += pub
+                        skipped += skip
+                        failed |= bool(getattr(producer, "last_batch_errors", 0))
                         logger.info(
                             "jobspy incremental publish  batch=%d  published=%d  skipped=%d",
                             len(batch), pub, skip,
                         )
                     except Exception as exc:
+                        failed = True
                         logger.error(
                             "jobspy incremental publish failed  batch=%d  error=%s",
                             len(batch), exc, exc_info=True,
@@ -75,22 +108,27 @@ def run_cycle(cfg: dict, sources: list, producer: RedisProducer) -> tuple[int, i
                     location=source_cfg.get("location", "Brussels, Belgium"),
                     on_batch=_on_batch,
                 )
-                published, skipped = stream_published, stream_skipped
+                fetched = max(fetched, len(jobs))
             else:
                 jobs = source.fetch(
                     keywords=source_cfg.get("keywords", []),
                     location=source_cfg.get("location", "Brussels, Belgium"),
                 )
+                fetched = len(jobs)
                 published, skipped = producer.publish_batch(jobs)
+                failed = bool(getattr(producer, "last_batch_errors", 0))
 
-            total_published += published
-            total_skipped += skipped
             logger.info(
                 "cycle done  source=%s  fetched=%d  published=%d  skipped=%d",
                 source.name, len(jobs), published, skipped,
             )
         except Exception as exc:
+            failed = True
             logger.error("source %s failed: %s", source.name, exc, exc_info=True)
+        total_published += published
+        total_skipped += skipped
+        if status_dir is not None:
+            _record_status(status_dir, source.name, fetched, published, failed)
 
     return total_published, total_skipped
 
@@ -174,9 +212,10 @@ def main() -> None:
     logger.info("active sources: %d", len(sources))
 
     # ── Batch Modu (--once) ────────────────────────────────────────────────
+    status_dir = Path("tmp") / "source-status"
     if args.once:
         logger.info("─── batch mode (--once) starting ───")
-        pub, skip = run_cycle(cfg, sources, producer)
+        pub, skip = run_cycle(cfg, sources, producer, status_dir=status_dir)
         logger.info("─── batch mode done  published=%d  skipped=%d ───", pub, skip)
         return
 
@@ -185,7 +224,7 @@ def main() -> None:
 
     while True:
         logger.info("─── poll cycle starting ───")
-        run_cycle(cfg, sources, producer)
+        run_cycle(cfg, sources, producer, status_dir=status_dir)
         logger.info("─── poll cycle done, sleeping %d minutes ───", poll_interval // 60)
         time.sleep(poll_interval)
 

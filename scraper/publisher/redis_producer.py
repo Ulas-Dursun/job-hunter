@@ -3,10 +3,10 @@ RedisProducer — Scraper'dan Redis Stream'e köprü.
 
 Tek sorumluluğu: Job nesnesini alıp jobs:raw stream'ine yayınlamak.
 Deduplication burada yapılır:
-  1) URL/ID bazlı  : "<dedup_key>:<hash>"       (TTL'li, dedup_ttl_days)
+  1) URL/ID ve revizyon: "<dedup_key>:<hash>:<content>"       (TTL'li, dedup_ttl_days)
   2) İçerik bazlı  : "<dedup_key>:c:<content>"   (TTL'li, çapraz-site duplicate: LinkedIn ↔ Indeed)
-Eski sürümde kullanılan "<dedup_key>" Redis SET'i geriye dönük uyumluluk için hâlâ okunur
-(yeni kayıt yazılmaz); böylece mevcut 3000+ üye silinmeden devre dışı kalır.
+Eski Redis SET yalnızca açıklamasız kayıtlarda kullanılır. Diğer kayıtlarda
+önce içerik anahtarı, ardından PostgreSQL aynı revizyonun yeniden puanlanmasını engeller.
 """
 
 import logging
@@ -35,25 +35,27 @@ class RedisProducer:
         self.last_batch_errors = 0
         self.total_errors      = 0
 
-    def _is_duplicate(self, job: Job) -> tuple[bool, list[str]]:
+    def _is_duplicate(self, job: Job, revision: str, content: str) -> tuple[bool, list[str]]:
         """
         Duplicate mi? Ayrıca bu çağrıda yazılan anahtarları döner (XADD hatasında geri almak için).
         SET NX EX atomiktir: iki eşzamanlı yayıncı aynı ilanı iki kez geçiremez.
         """
         written: list[str] = []
-        h = job.dedup_hash()
-
-        # Eski (TTL'siz) SET ile geriye dönük uyumluluk
-        if self._client.sismember(self._dedup_key, h):
+        if not job.description.strip() and self._client.sismember(self._dedup_key, revision):
             return True, written
 
-        url_key = f"{self._dedup_key}:{h}"
+        url_key = f"{self._dedup_key}:{revision}"
         if not self._client.set(url_key, 1, nx=True, ex=self._ttl):
             return True, written
         written.append(url_key)
 
-        content_key = f"{self._dedup_key}:c:{job.content_hash()}"
-        if not self._client.set(content_key, 1, nx=True, ex=self._content_ttl):
+        content_key = f"{self._dedup_key}:c:{content}"
+        try:
+            first_seen = self._client.set(content_key, 1, nx=True, ex=self._content_ttl)
+        except Exception:
+            self._client.delete(url_key)
+            raise
+        if not first_seen:
             # Aynı ilan başka bir siteden zaten geldi → URL anahtarı kalsın (tekrar değerlendirilmesin)
             return True, written
         written.append(content_key)
@@ -67,13 +69,17 @@ class RedisProducer:
             True  → yayınlandı
             False → duplicate, atlandı
         """
-        duplicate, written = self._is_duplicate(job)
+        fields = job.to_redis_fields()
+        # Worker geçici hata durumunda tam bu anahtarı serbest bırakır.
+        if job.description.strip():
+            fields["dedup_hash"] += ":" + fields["content_hash"]
+        duplicate, written = self._is_duplicate(job, fields["dedup_hash"], fields["content_hash"])
         if duplicate:
             logger.debug("duplicate skipped: %s — %s", job.company, job.title)
             return False
 
         try:
-            self._client.xadd(self._stream, job.to_redis_fields(), maxlen=5000, approximate=True)
+            self._client.xadd(self._stream, fields, maxlen=5000, approximate=True)
         except Exception:
             # XADD başarısızsa ilan "görüldü" olarak kalmasın; bir sonraki taramada tekrar denensin.
             if written:
@@ -97,14 +103,21 @@ class RedisProducer:
             (published_count, skipped_count)
         """
         published = skipped = failed = 0
+        published_ids: set[str] = set()
         for job in jobs:
             try:
+                # Aynı tarama grubundaki çelişkili sürümleri eşzamanlı puanlama.
+                identity = job.dedup_hash()
+                if identity in published_ids:
+                    skipped += 1
+                    continue
                 ok = self.publish(job)
             except Exception as exc:
                 logger.error("publish failed for %s — %s: %s", job.company, job.title, exc)
                 failed += 1
                 continue
             if ok:
+                published_ids.add(identity)
                 published += 1
             else:
                 skipped += 1

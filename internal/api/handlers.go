@@ -176,7 +176,7 @@ func (h *Handlers) UpdateJobStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.repo.UpdateStatus(r.Context(), id, body.Status); err != nil {
+	if err := h.repo.UpdateStatus(r.Context(), id, body.Status, body.SkipReason); err != nil {
 		writeRepoError(w, err)
 		return
 	}
@@ -314,21 +314,28 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 
 	forceRefresh := r.URL.Query().Get("refresh") == "true"
 
-	// 1. Check cache first if not explicitly force-refreshed
-	if !forceRefresh {
-		cached, err := h.repo.GetTailoredAssets(r.Context(), id)
-		if err == nil && cached != nil {
-			slog.Info("returning cached tailored assets", "id", id)
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-	}
-
-	// 2. Fetch Job details from DB
 	job, err := h.repo.GetJob(r.Context(), id)
 	if err != nil {
 		writeRepoError(w, err)
 		return
+	}
+	if job.OwnWords {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("İşveren kendi ifadelerini kullanmanı istiyor. Bu ilan için metin üretimi kapalı."))
+		return
+	}
+	version := h.tailor.AssetVersion(job.Title, job.Company, job.Location, job.Description)
+	if !forceRefresh {
+		cached, err := h.repo.GetTailoredAssets(r.Context(), id)
+		if err != nil {
+			writeRepoError(w, err)
+			return
+		}
+		if cached != nil {
+			checkCacheVersion(&cached.Warnings, cached.InputVersion, version)
+			cached.InputVersion = ""
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
 	}
 
 	// 3. Generate tailored assets via Gemini
@@ -364,7 +371,10 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
 	defer saveCancel()
-	if err := h.repo.SaveTailoredAssets(saveCtx, id, assets.CoverLetter, assets); err != nil {
+	if err := h.repo.SaveTailoredAssets(saveCtx, id, assets.CoverLetter, struct {
+		*analyzer.TailoredAssets
+		InputVersion string `json:"input_version"`
+	}{assets, version}); err != nil {
 		slog.Warn("failed to cache tailored assets in db", "id", id, "error", err)
 	}
 
@@ -469,21 +479,28 @@ func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 
 	forceRefresh := r.URL.Query().Get("refresh") == "true"
 
-	// 1. Check cache first if not explicitly force-refreshed
-	if !forceRefresh {
-		cached, err := h.repo.GetColdOutreach(r.Context(), id)
-		if err == nil && cached != nil {
-			slog.Info("returning cached cold outreach", "id", id)
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-	}
-
-	// 2. Fetch Job details from DB
 	job, err := h.repo.GetJob(r.Context(), id)
 	if err != nil {
 		writeRepoError(w, err)
 		return
+	}
+	if job.OwnWords {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("İşveren kendi ifadelerini kullanmanı istiyor. Bu ilan için metin üretimi kapalı."))
+		return
+	}
+	version := h.tailor.AssetVersion(job.Title, job.Company, job.Location, job.Description)
+	if !forceRefresh {
+		cached, err := h.repo.GetColdOutreach(r.Context(), id)
+		if err != nil {
+			writeRepoError(w, err)
+			return
+		}
+		if cached != nil {
+			checkCacheVersion(&cached.Warnings, cached.InputVersion, version)
+			cached.InputVersion = ""
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
 	}
 
 	// 3. Generate cold outreach via LLM
@@ -518,7 +535,10 @@ func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
 	defer saveCancel()
-	if err := h.repo.SaveColdOutreach(saveCtx, id, outreach); err != nil {
+	if err := h.repo.SaveColdOutreach(saveCtx, id, struct {
+		*analyzer.ColdOutreachAssets
+		InputVersion string `json:"input_version"`
+	}{outreach, version}); err != nil {
 		slog.Warn("failed to cache cold outreach in db", "id", id, "error", err)
 	}
 

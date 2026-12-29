@@ -325,3 +325,30 @@ func TestProcessorAckAndToFailedReturnAckStatus(t *testing.T) {
 		t.Fatal("expected Process to return true when ToFailed and XAck succeed")
 	}
 }
+
+func TestTransientRetryClearsOnlyCurrentRevisionAndContent(t *testing.T) {
+	deleted := map[string]int{}
+	client := newStubWorkerRedisClient(func(_ context.Context, cmd redis.Cmder) error {
+		switch strings.ToLower(cmd.Name()) {
+		case "xadd":
+			cmd.(*redis.StringCmd).SetVal("9-0")
+		case "incr", "xack":
+			cmd.(*redis.IntCmd).SetVal(1)
+		case "del":
+			for _, key := range cmd.Args()[1:] {
+				deleted[key.(string)]++
+			}
+		}
+		return nil
+	})
+	defer client.Close()
+	cfg := &config.RedisConfig{StreamFiltered: "jobs:filtered", StreamFailed: "jobs:failed", ConsumerGroup: "orchestrator", DedupSetKey: "jobs:seen"}
+	proc := NewJobProcessor(client, nil, nil, nil, cfg, nil, nil, false)
+	msg := redis.XMessage{ID: "5-0", Values: map[string]any{"dedup_hash": "urlhash:revision2", "content_hash": "revision2"}}
+	if !proc.ToFailed(context.Background(), msg, true) {
+		t.Fatal("expected successful retry handoff")
+	}
+	if len(deleted) != 2 || deleted["jobs:seen:urlhash:revision2"] != 1 || deleted["jobs:seen:c:revision2"] != 1 {
+		t.Fatalf("unexpected retry keys: %v", deleted)
+	}
+}

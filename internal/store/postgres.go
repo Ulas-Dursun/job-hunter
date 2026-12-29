@@ -55,7 +55,7 @@ func NewPostgresPool(ctx context.Context, dsn string) (*PostgresPool, error) {
 		return nil, fmt.Errorf("postgres ping failed — is the container running?: %w", err)
 	}
 
-	// Idempotent şema kontrolü (Migration 001/002/003/004 kolonları, index ve trigger'ların her ortamda varlığını garanti eder)
+	// Idempotent şema kontrolü (Migration 001/002/003/004/005 kolonları, index ve trigger'ların her ortamda varlığını garanti eder)
 	if err := ensureSchema(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ensuring database schema: %w", err)
@@ -119,6 +119,8 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS outreach_status TEXT NOT NULL DEFAULT 'none';
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS follow_up_at TIMESTAMPTZ;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS content_hash VARCHAR(16);
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS skip_reason TEXT NOT NULL DEFAULT '';
 		CREATE INDEX IF NOT EXISTS idx_jobs_effective_posted ON jobs (COALESCE(posted_at, scraped_at) DESC);
 		CREATE INDEX IF NOT EXISTS idx_jobs_follow_up_at ON jobs (follow_up_at) WHERE follow_up_at IS NOT NULL;
 
@@ -210,6 +212,10 @@ func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) bool {
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM jobs
 		WHERE status IN ('new', 'skipped')
+		  AND COALESCE(BTRIM(notes), '') = ''
+		  AND COALESCE(outreach_status, 'none') IN ('', 'none')
+		  AND follow_up_at IS NULL
+		  AND applied_at IS NULL
 		  AND cover_letter IS NULL
 		  AND tailored_cv IS NULL
 		  AND interview_prep IS NULL

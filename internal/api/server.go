@@ -27,6 +27,7 @@ func StartServer(ctx context.Context, port int, pool *pgxpool.Pool, tailor *anal
 
 	// ── API routes ───────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /api/health", h.Health)
+	mux.Handle("GET /api/source-status", sourceStatusHandler("tmp/source-status"))
 	mux.HandleFunc("GET /api/market-skills", h.GetMarketSkills)
 	mux.HandleFunc("GET /api/jobs", h.ListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", h.GetJob)

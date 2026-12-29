@@ -7,6 +7,7 @@ import (
 )
 
 type JobDTO struct {
+	OwnWords          bool                     `json:"own_words,omitempty"`
 	ID                string                   `json:"id"`
 	Source            string                   `json:"source"`
 	Title             string                   `json:"title"`
@@ -68,7 +69,8 @@ type CompanyDTO struct {
 
 // StatusUpdateRequest is the body for PATCH /api/jobs/{id}/status.
 type StatusUpdateRequest struct {
-	Status string `json:"status"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	Status     string `json:"status"`
 }
 
 // TrackingUpdateRequest is the body for PATCH /api/jobs/{id}/tracking.
@@ -87,6 +89,7 @@ type HealthResponse struct {
 
 // TailorResponseDTO represents the response for generating ATS CV assets and Cover Letter.
 type TailorResponseDTO struct {
+	InputVersion              string   `json:"input_version,omitempty"`
 	JobID                     string   `json:"job_id"`
 	FitStrategy               string   `json:"fit_strategy,omitempty"`
 	CoverLetter               string   `json:"cover_letter"`
@@ -111,6 +114,7 @@ type InterviewPrepResponseDTO struct {
 
 // ColdOutreachResponseDTO represents the response for generating Cold Outreach messages.
 type ColdOutreachResponseDTO struct {
+	InputVersion     string   `json:"input_version,omitempty"`
 	JobID            string   `json:"job_id"`
 	TargetPersona    string   `json:"target_persona"`
 	KeyHook          string   `json:"key_hook"`

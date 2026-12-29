@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ulasdursun/job-hunter/internal/config"
+	"github.com/ulasdursun/job-hunter/internal/filter"
 )
 
 // ErrMalformedAIOutput, AI sağlayıcısı tekrar denemeye rağmen geçerli/doğrulanabilir JSON
@@ -200,7 +201,11 @@ func (g *GeminiAnalyzer) Analyze(
 	title, company, location, description string,
 ) (*ScoreResult, error) {
 	prompt := g.builder.Build(title, company, location, description)
-	return generateWithParseRetry(ctx, g.client, prompt, g.maxTok, 0.10, "ai analyzer", parseResult)
+	result, err := generateWithParseRetry(ctx, g.client, prompt, g.maxTok, 0.10, "ai analyzer", parseResult)
+	if err == nil {
+		ApplyEligibility(result, title, description)
+	}
+	return result, err
 }
 
 func generateWithParseRetry[T any](
@@ -330,16 +335,6 @@ func parseResult(text string) (*ScoreResult, error) {
 			result.Action = "skip"
 		}
 
-		// Junior/Graduate apply kapısı: dil bariyeri veya lokasyon engeli yoksa,
-		// seniority_fit (0, 1.7) aralığındaki genel/mid-level ilanlar apply olamaz.
-		if !langBarrier && b.LocationFit > 0.1 && b.SeniorityFit > 0 && b.SeniorityFit < 1.7 {
-			if result.MatchScore >= 7.0 {
-				result.MatchScore = 6.8
-			}
-			if result.Action == "apply" {
-				result.Action = "watch"
-			}
-		}
 	} else if langBarrier {
 		if result.MatchScore > 3.5 {
 			result.MatchScore = 3.5
@@ -347,7 +342,51 @@ func parseResult(text string) (*ScoreResult, error) {
 		result.Action = "skip"
 	}
 
+	ApplyEligibility(&result, "", "")
 	return &result, nil
+}
+
+var (
+	seniorTitle      = regexp.MustCompile(`(?i)\b(?:senior|sr|principal|staff (?:engineer|software|platform|backend|data|site reliability)|director|team lead|tech lead|head of|kıdemli|lider yazılım|engineering lead|lead (?:software|cloud|platform|data|backend|engineer|developer))\b`)
+	workPermitReview = regexp.MustCompile(`(?i)\b(?:no (?:visa |work permit )?sponsorship|(?:cannot|can't|unable to|do not|will not|won't) (?:provide |offer )?sponsor|sponsorship (?:is )?(?:not (?:available|offered|provided|possible|stated|explicitly)|unavailable|unclear|unknown|unconfirmed)|must (?:already )?(?:be authori[sz]ed|have (?:the )?(?:legal )?right to work|hold [^.\n]{0,28}permit)|(?:right to work|work authori[sz]ation|work permit|citizenship) [^.!?\n]{0,30}required|çalışma izni (?:şart|zorunlu)|vize sponsorluğu (?:yok|verilme))`)
+)
+
+// ApplyEligibility, mevcut kayıtlar ve yeni LLM çıktılarında aynı sınırları uygular.
+// Başvuru hakkı bilinmiyorsa doğru karar incelemedir. Puan hiçbir zaman yükseltilmez.
+func ApplyEligibility(r *ScoreResult, title, description string) {
+	if r == nil {
+		return
+	}
+	capScore := func(limit float64, reason string) {
+		r.MatchScore = math.Min(limit, r.MatchScore)
+		for _, flag := range r.RedFlags {
+			if flag == reason {
+				return
+			}
+		}
+		r.RedFlags = append([]string{reason}, r.RedFlags...)
+	}
+	flags := strings.Join(r.RedFlags, "\n")
+	years := filter.RequiredYears(title + "\n" + description)
+	switch {
+	case seniorTitle.MatchString(title):
+		capScore(3.5, "Başlık kıdemli veya lider seviye.")
+	case years >= 4:
+		capScore(3.5, fmt.Sprintf("Asgari deneyim %d yıl. Hedef 0–2 yıl.", years))
+	case filter.RequiresLanguage(description) || hasLanguageBarrier(r.RedFlags, r.MissingSkills):
+		capScore(3.5, "Zorunlu dil koşulu profille uyuşmuyor.")
+	case r.ScoreBreakdown != nil && r.ScoreBreakdown.LocationFit <= 0.1:
+		capScore(3.5, "Konum veya çalışma hakkı uyumsuz.")
+	case years == 3:
+		capScore(6.5, "3 yıl deneyim isteniyor. Kıdem şartını kontrol et.")
+	case workPermitReview.MatchString(description) || workPermitReview.MatchString(flags):
+		capScore(6.8, "Çalışma hakkı veya sponsorluk koşulunu doğrula.")
+	case r.ScoreBreakdown != nil && r.ScoreBreakdown.SeniorityFit < 1.7 && r.MatchScore >= 7:
+		capScore(6.8, "Yeni mezun uygunluğu belirsiz.")
+	case strings.EqualFold(r.Action, "skip") && r.MatchScore >= 7:
+		capScore(6.8, "Modelin eleme gerekçesi ile puanı çelişiyor.")
+	}
+	r.Action = deriveActionFromScore(r.MatchScore)
 }
 
 func deriveActionFromScore(score float64) string {
@@ -372,7 +411,7 @@ func containsAny(s string, needles []string) bool {
 // hasLanguageBarrier, zorunlu Almanca/Felemenkçe/Fransızca vb. dil bariyeri olup olmadığını kontrol eder.
 // "preferred", "asset", "plus", "nice to have" içeren istisnaları elemez.
 func hasLanguageBarrier(redFlags, missingSkills []string) bool {
-	softExceptions := []string{"preferred", "asset", "plus", "nice to have"}
+	softExceptions := []string{"preferred", "asset", "plus", "nice to have", "nice-to-have", "optional", "not required", "not mandatory", "no french required", "no dutch required", "no german required"}
 	reqWords := []string{"mandatory", "required", "requires", "fluency", "fluent", "native", "c1", "c2", "b2", "must speak", "must be fluent"}
 	langWords := []string{"german", "dutch", "french", "spanish", "italian", "polish", "danish"}
 	directMissingPhrases := []string{

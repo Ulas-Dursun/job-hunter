@@ -117,9 +117,22 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		}
 	}
 
+	rec := store.JobRecord{
+		Source:      source,
+		ExternalID:  externalID,
+		URL:         url,
+		Title:       title,
+		Company:     company,
+		Location:    location,
+		Description: description,
+		PostedAt:    postedAt,
+		ScrapedAt:   field(msg.Values, "scraped_at"),
+		ContentHash: field(msg.Values, "content_hash"),
+	}
+
 	// Aynı ilan DB'de zaten puanlandıysa LLM kotası harcama.
 	if p.jobStore != nil {
-		exists, err := p.jobStore.AlreadyScored(ctx, source, externalID, company, title, location, description)
+		exists, err := p.jobStore.AlreadyScored(ctx, rec)
 		if err != nil {
 			slog.Warn("db already-scored check failed",
 				"source", source, "external_id", externalID, "title", title, "error", err)
@@ -129,7 +142,7 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		}
 
 		// Aynı içerikli düşük puanlı ilanı tekrar değerlendirme.
-		twin, err := p.jobStore.HasLowScoreTwin(ctx, company, title, location, description)
+		twin, err := p.jobStore.HasLowScoreTwin(ctx, rec)
 		if err != nil {
 			slog.Warn("db low-score twin check failed",
 				"company", company, "title", title, "location", location, "error", err)
@@ -188,8 +201,7 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	}
 	p.clearAttempts(msg.ID)
 
-	// Action'ı modelden değil, skordan deterministik olarak hesapla.
-	result.Action = DeriveAction(result.MatchScore)
+	// Analyze, uygunluk kontrollerinden sonra nihai eylemi belirledi.
 
 	if p.metrics != nil {
 		p.metrics.GeminiRequests.With(map[string]string{"status": "success"}).Inc()
@@ -206,17 +218,12 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	)
 
 	// ── PostgreSQL'e yaz ──────────────────────────────────────────────────────
-	if err := p.jobStore.Upsert(ctx, store.JobRecord{
-		Source:      source,
-		ExternalID:  externalID,
-		URL:         url,
-		Title:       title,
-		Company:     company,
-		Location:    location,
-		Description: description,
-		PostedAt:    postedAt,
-		Score:       result,
-	}); err != nil {
+	rec.Score = result
+	if err := p.jobStore.Upsert(ctx, rec); err != nil {
+		if err == store.ErrRevisionSkipped {
+			p.clearAttempts(msg.ID)
+			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+		}
 		slog.Error("db upsert failed", "title", title, "error", err)
 
 		attempts := p.bumpAttempts(msg.ID)
@@ -248,7 +255,7 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		alreadyNotified = true
 	}
 
-	if p.notifyEnabled && !alreadyNotified && result.MatchScore >= threshold {
+	if p.notifyEnabled && !alreadyNotified && result.Action == "apply" && result.MatchScore >= threshold {
 		if err := p.notifier.Notify(ctx, title, company, location, url, source, result); err != nil {
 			slog.Warn("telegram notification failed", "error", err)
 			if p.metrics != nil {
