@@ -15,10 +15,10 @@
 
 ## Why job-hunter?
 
-* **Harvests & deduplicates across boards:** Pulls listings from LinkedIn, Indeed, direct company ATS feeds (Greenhouse, Lever, Ashby, SmartRecruiters), and tech portals, collapsing cross-posted duplicates via atomic Redis URL + content hashing.
-* **Cuts 70%+ of noise at zero token cost:** A microsecond Go pre-filter (`CheapFilter`) drops mismatched seniority, blacklisted stacks, and unspoken-language requirements *before* spending a single LLM token.
-* **Scores & explains fit against your YAML CV:** Evaluates surviving roles with multi-key Gemini / Groq sticky failover, generates hallucination-guarded CV bullets (explicitly flagging missing skills instead of inventing them), and drafts role-specific STAR interview prep & cold outreach kits.
-* **Built-in Kanban CRM & calm alerts:** Routes every scored role to a local drag-and-drop web dashboard (`:8080`) and optional Telegram alerts (instant push for top matches + a single evening digest), feeding your `Applied` / `Skipped` decisions back into future scoring.
+* **Collect listings across boards.** Search LinkedIn, Indeed, company ATS feeds and regional portals. The scraper uses both posting identity and content to detect duplicates.
+* **Filter before scoring.** The Go pre-filter checks seniority, technology and language requirements before calling an LLM.
+* **Review fit against your YAML CV.** Inspect score components, missing skills and risk flags. Generate role-specific CV suggestions, interview prep and outreach drafts for review.
+* **Track applications.** Move jobs through the local Kanban board on port 8080 and optionally receive Telegram alerts or an evening digest. Only skips marked `role` count as negative feedback for scoring.
 
 ---
 
@@ -35,13 +35,7 @@ cp .env.example .env
 cp config.yaml config.local.yaml
 ```
 
-* **Add your API key in `.env`:** Comma-separated keys enable automatic sticky failover on rate limits (`429`/`503`). `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are optional:
-  ```env
-  AI_PROVIDER=gemini
-  GEMINI_API_KEY=your_primary_key,your_backup_key
-  GROQ_API_KEY=your_groq_key_1,your_groq_key_2
-  # Optional: TELEGRAM_BOT_TOKEN=... and TELEGRAM_CHAT_ID=...
-  ```
+* **Configure the provider in `.env`.** For Gemini, set `AI_PROVIDER` to `gemini` and fill in `GEMINI_API_KEY`. For Groq, use `groq` and `GROQ_API_KEY`. Separate multiple keys with commas for failover. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` only if you want alerts.
 * **Edit `config.local.yaml`:** Replace the template `"Your Name"` profile with your real skills, experience, target roles, and preferred locations. Both Go and Python automatically load `config.local.yaml` while keeping it git-ignored.
 
 ### 2. Start infrastructure
@@ -90,12 +84,19 @@ Open **http://localhost:8080** to browse ranked matches, drag cards across your 
 
 ## Architecture
 
-1. **Python Ingestion (`scraper/`)** fetches listings from enabled adapters, deduplicates URLs (30d TTL) and normalized `company + title + city` hashes (14d TTL) in Redis, and publishes new jobs to the `jobs:raw` Redis Stream.
+1. **Python ingestion (`scraper/`)** checks two Redis keys before publishing to `jobs:raw`. The first identifies a posting revision (30 days by default). The second identifies matching content across boards (14 days).
 2. **Go `CheapFilter` (`internal/filter/`)** consumes `jobs:raw` and deterministically drops seniority, stack, and language mismatches in microseconds, forwarding viable candidates to `jobs:filtered`.
-3. **Concurrent AI Worker Pool (`internal/worker/`, `internal/analyzer/`)** claims jobs via `XAUTOCLAIM`, scores fit with Chain-of-Thought sub-scores over a sticky multi-key Gemini/Groq pool, calibrates against Kanban history, and persists results to PostgreSQL 16.
+3. **Go workers (`internal/worker/`, `internal/analyzer/`)** score eligible jobs using Gemini or Groq, incorporate application history and store results in PostgreSQL. Workers use `XAUTOCLAIM` to recover pending work.
 4. **Delivery & Observability (`internal/api/`, `web/`, `internal/notifier/`)** serves the hardened localhost Kanban UI on `:8080`, dispatches optional Telegram alerts/digests, and exports Prometheus metrics on `:9091`.
 
 Full system diagram, failure recovery, and directory reference: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
+### How to review the results
+
+- **Missing listings.** Check the latest attempt for each source in the dashboard or at `GET /api/source-status`. An empty board can also mean a scrape failed.
+- **Similar roles.** Two jobs at the same company with the same title and city can have different requirements. The [scraper](scraper/models/job.py) fingerprints those fields together with the full normalized description before shortening it. Without a description it falls back to the posting identity. Changes to an existing posting can trigger a new assessment while preserving [application history](internal/store/job_store.go).
+- **High scores.** Read the eligibility flags before applying. The [API](internal/api/application_policy.go) checks requirements again for new jobs, so a high model score alone does not determine the recommendation.
+- **Application text.** Check suggested metrics against your own records. The dashboard flags some employers that require original wording. Always check the posting for restrictions before using a draft.
 
 ---
 
@@ -105,11 +106,11 @@ All ingestion adapters live under `scraper/sources/` and can be toggled or tuned
 
 | Source Adapter | Coverage | Dedup & Polling |
 | :--- | :--- | :--- |
-| **Direct Company ATS** (`ats_source.py`) | Public JSON board feeds for **Greenhouse**, **Lever**, **Ashby**, and **SmartRecruiters** (add or remove company slugs under `sources.ats`) | Atomic Redis URL (`30d` TTL) + normalized `company + title + city` hash (`14d` TTL); single-shot or scheduled pass |
+| **Direct Company ATS** (`ats_source.py`) | Public JSON board feeds for **Greenhouse**, **Lever**, **Ashby**, and **SmartRecruiters** (add or remove company slugs under `sources.ats`) | Shared revision and content checks on each scheduled or single run |
 | **Global Job Boards** (`jobspy_source.py`) | Multi-country keyword & city search across **LinkedIn** and **Indeed** (`max_age_days: 3`, primary + secondary role queries) | Conservative `poll_interval_minutes: 240` default + cross-board Redis deduplication before publishing to `jobs:raw` |
 | **EU & Regional Tech Portals** (`arbeitnow`, `kariyer_net`, `techcareer`, `coderspace`, `eurocontrol`) | European remote/relocation feeds (**Arbeitnow**), Turkish engineering hubs, and optional **EUROCONTROL** portal | Independent `enabled: true/false` toggles per source with isolated adapter error boundaries |
 
-> **Responsible Scraping Note:** Keep polling intervals conservative (default `poll_interval_minutes: 240`), narrow your `keywords` and `locations` to roles you genuinely target, rely on built-in Redis deduplication to avoid repeat fetches, and always respect each platform's terms of service and `robots.txt`.
+> **Responsible Scraping Note:** Keep polling intervals conservative (default `poll_interval_minutes: 240`), narrow your `keywords` and `locations` to roles you genuinely target, rely on built-in Redis deduplication to avoid processing the same listing twice, and always respect each platform's terms of service and `robots.txt`.
 
 ---
 
