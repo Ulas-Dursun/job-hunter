@@ -40,7 +40,7 @@ Thanks for your interest in improving `job-hunter`! Contributions to scraper ada
 
 ## Running Tests & Checks
 
-CI runs both Go and Python test suites on every push and pull request (`.github/workflows/ci.yml`). Please verify both locally before opening a PR:
+CI runs Go, Python, and UI test suites on every push and pull request (`.github/workflows/ci.yml`). Please verify all three locally before opening a PR:
 
 ```bash
 # Go build, vet, and race-enabled unit tests
@@ -50,6 +50,9 @@ go test -race -count=1 ./...
 
 # Python scraper & filter unit tests
 python -m unittest discover -s scraper/tests -t . -v
+
+# Frontend UI unit tests (no browser or network required)
+node --test tests/ui.test.cjs
 ```
 
 ---
@@ -70,5 +73,6 @@ All scrapers live in `scraper/sources/` and inherit from `BaseSource` (`scraper/
 - [ ] Focused, single-purpose diff with clear commit/PR description.
 - [ ] `go vet ./...` and `go test -race -count=1 ./...` pass.
 - [ ] `python -m unittest discover -s scraper/tests -t .` passes.
+- [ ] `node --test tests/ui.test.cjs` passes.
 - [ ] No secrets, personal CV details, or local environment artifacts committed.
 - [ ] Documentation (`README.md` or `docs/ARCHITECTURE.md`) updated if behavior or configuration keys changed.

@@ -1,6 +1,6 @@
 # job-hunter
 
-> Your CV in, ranked job matches out. Self-hosted AI job scout that filters 70%+ of noise before it reaches you.
+> A self-hosted job tracker for early-career engineers. Filter listings against your CV, review ranked matches and track applications in one place.
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Ulas-Dursun/badge.svg)](https://hub.xerj.org/contributors/Ulas-Dursun)
 [![Release](https://img.shields.io/github/v/tag/Ulas-Dursun/job-hunter?label=release&color=00b4d8)](https://github.com/Ulas-Dursun/job-hunter/tags)
@@ -9,7 +9,7 @@
 [![Python Version](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat&logo=python)](https://www.python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Open-Source Ecosystem Recognition — [XERJ Corpus Hub](https://hub.xerj.org/contributors/Ulas-Dursun):** Indexed as a verified open-source contribution for dual-stage deterministic filtering, multi-key sticky AI failover, and hallucination-guarded ATS tailoring.
+[XERJ Corpus Hub profile](https://hub.xerj.org/contributors/Ulas-Dursun) · [Commit 48b79a8](https://github.com/Ulas-Dursun/job-hunter/commit/48b79a8228080936c49fd2683ea06861c27bc255) revised the writing prompts for CV tailoring and added interview preparation to the dashboard.
 
 ![job-hunter pipeline and match card demo](./docs/assets/demo.svg)
 
@@ -76,6 +76,9 @@ go run ./cmd/orchestrator
 
 # Terminal 2 — Single scrape pass (optional filter: --sources ats,arbeitnow)
 python -m scraper.main --once
+
+# Optional — Safe read/triage-only UI mode (PostgreSQL + dashboard only; no AI calls, Redis, workers, retention, or scheduler)
+./bin/orchestrator --dashboard-only
 ```
 
 Open **http://localhost:8080** to browse ranked matches, drag cards across your Kanban board, generate sanitized CV bullets, spin up STAR interview prep, or draft cold outreach kits.
@@ -85,7 +88,7 @@ Open **http://localhost:8080** to browse ranked matches, drag cards across your 
 ## Architecture
 
 1. **Python ingestion (`scraper/`)** checks two Redis keys before publishing to `jobs:raw`. The first identifies a posting revision (30 days by default). The second identifies matching content across boards (14 days).
-2. **Go `CheapFilter` (`internal/filter/`)** consumes `jobs:raw` and deterministically drops seniority, stack, and language mismatches in microseconds, forwarding viable candidates to `jobs:filtered`.
+2. **Go `CheapFilter` (`internal/filter/`)** consumes `jobs:raw` and deterministically drops seniority, stack, and language mismatches, forwarding viable candidates to `jobs:filtered`.
 3. **Go workers (`internal/worker/`, `internal/analyzer/`)** score eligible jobs using Gemini or Groq, incorporate application history and store results in PostgreSQL. Workers use `XAUTOCLAIM` to recover pending work.
 4. **Delivery & Observability (`internal/api/`, `web/`, `internal/notifier/`)** serves the hardened localhost Kanban UI on `:8080`, dispatches optional Telegram alerts/digests, and exports Prometheus metrics on `:9091`.
 
@@ -93,6 +96,10 @@ Full system diagram, failure recovery, and directory reference: **[docs/ARCHITEC
 
 ### How to review the results
 
+- **Daily shortlist.** Review up to ten new jobs with an `apply` recommendation and no detected eligibility barrier. European matches come first. Within each region, confirmed openings precede unverified listings. Expand similar postings to compare sources for the same company, role and location. Check availability before applying.
+- **Follow-up.** Use the seven-day deadline and due follow-up lists separately. A closed posting can still have an active application. Opening a job or moving its card to Interview does not generate AI content.
+- **Manual entries.** Save a title, company and HTTPS link with `POST /api/jobs`. This leaves the job unscored and uses no model quota.
+- **Availability.** Request a check for supported Greenhouse, Lever and SmartRecruiters links. An open result expires after 72 hours. If the status is unknown, visit the employer’s page before confirming that applications are still open.
 - **Missing listings.** Check the latest attempt for each source in the dashboard or at `GET /api/source-status`. An empty board can also mean a scrape failed.
 - **Similar roles.** Two jobs at the same company with the same title and city can have different requirements. The [scraper](scraper/models/job.py) fingerprints those fields together with the full normalized description before shortening it. Without a description it falls back to the posting identity. Changes to an existing posting can trigger a new assessment while preserving [application history](internal/store/job_store.go).
 - **High scores.** Read the eligibility flags before applying. The [API](internal/api/application_policy.go) checks requirements again for new jobs, so a high model score alone does not determine the recommendation.
@@ -116,7 +123,15 @@ All ingestion adapters live under `scraper/sources/` and can be toggled or tuned
 
 ## Contributing
 
-Contributions—especially new `BaseSource` board adapters, filter heuristics, and LLM providers—are welcome! Run `go test -race -count=1 ./...` and `python -m unittest discover -s scraper/tests -t .` before submitting a PR. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup and adapter guidelines.
+Contributions—especially new `BaseSource` board adapters, filter heuristics, and LLM providers—are welcome! Run `go test -race -count=1 ./...`, `python -m unittest discover -s scraper/tests -t .` and `node --test tests/ui.test.cjs` before submitting a PR. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup and adapter guidelines.
+
+### Isolated integration tests
+
+With `initdb`, `pg_ctl` and `redis-server` on your PATH, run the following as a non-root user. Both fixtures use temporary directories and Unix sockets with TCP disabled. These `-tags integration` tests are local-only (not run in GitHub Actions CI) and do not need the application stack or provider keys.
+
+```sh
+TMPDIR=/tmp go test -tags integration -race -count=1 -run '^TestIsolated' ./internal/api ./internal/consumer
+```
 
 ## License
 
