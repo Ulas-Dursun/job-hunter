@@ -576,12 +576,8 @@ func TestCheapFilter_RejectsNoiseRolesWithoutFalsePositives(t *testing.T) {
 		"Manual QA Engineer",
 		"QA Analyst",
 		"Manual Test Engineer",
-		"SDET Engineer",
 		"Quality Assurance Engineer",
 		"AI Speech Tester",
-		"Software Engineer in Test",
-		"Software Development Engineer in Test",
-		"Engineer in Test",
 		"Business Development Representative",
 		"Sales Development Representative",
 		"Business Development Associate",
@@ -606,6 +602,10 @@ func TestCheapFilter_RejectsNoiseRolesWithoutFalsePositives(t *testing.T) {
 		"Distributed Systems Engineer",
 		"React Developer",
 		"Software Engineer (ASAP Start)",
+		"SDET Engineer",
+		"Software Engineer in Test",
+		"Software Development Engineer in Test",
+		"Engineer in Test",
 		"Basic Systems Software Engineer",
 	}
 
@@ -654,5 +654,81 @@ func TestCheapFilter_TurkishDottedINormalizationAndExpandedTechTitles(t *testing
 	// Türkçe İ içeren hedef lokasyon remote kontrolünden geçmeli
 	if ok, reason := f.CheckLocation("Remote - US or İSTANBUL"); !ok {
 		t.Errorf("expected İSTANBUL to be recognized as target remote region, got rejected: %s", reason)
+	}
+}
+
+func TestCheapFilter_TrailingYearsQualifiers(t *testing.T) {
+	f := testFilter()
+
+	shouldReject := []string{
+		"4 years at least in backend engineering.",
+		"4+ years or more of Python development.",
+		"5 years plus building distributed systems.",
+		"4 years at least, AWS preferred.",
+	}
+	for _, d := range shouldReject {
+		if r := f.Check("Backend Developer", "Acme", d); !r.Rejected {
+			t.Errorf("expected %q to be rejected by experience filter", d)
+		}
+	}
+
+	shouldPass := []string{
+		"1-4 years experience with Linux.",
+		"4+ years of experience preferred.",
+		"3 years at least in backend engineering.",
+	}
+	for _, d := range shouldPass {
+		if r := f.Check("Backend Developer", "Acme", d); r.Rejected {
+			t.Errorf("expected %q to pass experience filter, got rejected: %s", d, r.Reason)
+		}
+	}
+}
+
+func TestCheapFilter_NonRemoteUSAndCanadaLocations(t *testing.T) {
+	f := testFilter()
+
+	rejected := []string{
+		"United States",
+		"USA",
+		"San Francisco, CA",
+		"New York, NY",
+		"Austin, TX",
+		"Seattle, WA",
+		"Boston, MA",
+		"Chicago, IL",
+		"Houston, TX",
+		"Raleigh, NC",
+		"Canada",
+		"Toronto, Canada",
+		"Los Angeles, CA (Hybrid)",
+	}
+	for _, loc := range rejected {
+		ok, reason := f.CheckLocation(loc)
+		if ok {
+			t.Errorf("expected non-remote US/Canada location %q to be rejected", loc)
+		}
+		if reason != "hedef dışı lokasyon: "+loc {
+			t.Errorf("unexpected reason for %q: %q", loc, reason)
+		}
+	}
+
+	allowed := []string{
+		"Wilmington, DE",
+		"Brussels, Belgium",
+		"Barcelona, Spain",
+		"Paris, France",
+		"Cambridge, UK",
+		"Dublin, Ireland",
+		"Berlin, Germany",
+		"Istanbul, Turkey",
+		"Zurich, Switzerland",
+		"Amsterdam, Netherlands",
+		"Hybrid",
+	}
+	for _, loc := range allowed {
+		ok, reason := f.CheckLocation(loc)
+		if !ok {
+			t.Errorf("expected location %q to pass, got rejected: %s", loc, reason)
+		}
 	}
 }

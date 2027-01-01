@@ -171,7 +171,6 @@ func parseColdOutreachRaw(text string) (*ColdOutreachAssets, error) {
 
 	var result ColdOutreachAssets
 	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
-		slog.Error("failed to unmarshal cold outreach json", "raw", truncateUTF8(jsonStr, 400))
 		return nil, fmt.Errorf("unmarshaling cold outreach json: %w", err)
 	}
 

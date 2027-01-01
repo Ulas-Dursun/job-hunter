@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -38,8 +39,7 @@ var defaultBlacklistKeywords = []string{
 	"mechanical engineer", "hardware engineer",
 	// Low-fit / CMS / ERP / Manual QA / Speech tester / Sales-BDR (containsWord tam kelime sınırı kontrolü yapar; "asap" etkilenmez)
 	"shopify", "wordpress", "drupal", "magento", "salesforce", "servicenow", "abap", "sap",
-	"manual qa", "qa analyst", "manual test", "sdet", "quality assurance", "speech tester",
-	"software engineer in test", "software development engineer in test", "engineer in test",
+	"manual qa", "qa analyst", "manual test", "quality assurance", "speech tester",
 	"business development representative", "sales development representative", "business development", "bdr", "sdr", "sales",
 }
 
@@ -95,7 +95,7 @@ var techTitleKeywords = []string{
 	"artificial intelligence", "veri", "veri analisti", "veri bilimci",
 	"iş zekası", "iş zekâsı", "iş zekasi", "iş zekâsi",
 	"sistem analisti", "yapay zeka",
-	"solutions engineer", "solution engineer", "support engineer", "forward deployed", "integration", "automation",
+	"solutions engineer", "solution engineer", "support engineer", "forward deployed", "integration", "automation", "sdet",
 }
 
 // entrySignals, ilanın giriş seviyesi (new grad / junior / 0-2 yıl) olduğunu gösteren ifadelerdir.
@@ -151,14 +151,43 @@ var targetRemoteRegions = []string{
 	"hungary", "bulgaria", "greece",
 }
 
-// CheckLocation, lokasyon metninin hedef dışı bir ülke/bölgeye kilitli remote ilan olup olmadığını denetler.
-// Geçerli ise (true, ""), hedef dışı remote bölge ise (false, "hedef dışı remote bölge: " + location) döner.
+var nonTargetOnSiteRegions = []string{
+	"united states", "usa", "u.s.a.", "u.s.", "us only", "us", "north america", "namer",
+	"canada", "toronto", "vancouver", "montreal", "ottawa", "calgary",
+	"san francisco", "new york", "nyc", "austin", "seattle", "boston", "chicago",
+	"houston", "raleigh", "dallas", "denver", "atlanta", "miami", "los angeles",
+	"san diego", "san jose", "california", "texas", "massachusetts", "washington",
+	"illinois", "new jersey", "ohio",
+	"ksa", "saudi", "uae", "dubai", "latam", "latin america", "apac",
+	"india", "bengaluru", "bangalore", "mumbai", "hyderabad",
+	"brazil", "mexico", "argentina", "colombia", "chile",
+	"australia", "sydney", "melbourne", "new zealand",
+	"japan", "tokyo", "korea", "singapore", "philippines", "taiwan", "china", "hong kong",
+	"south africa", "indonesia", "vietnam", "nigeria", "egypt",
+}
+
+// reUSStateSuffix: yalnızca virgül sonrası ABD eyalet kısaltmalarını yakalar.
+// DE (Almanya/Delaware çakışması) bilinçli olarak hariç tutulur (örn. "Wilmington, DE" korunur).
+var reUSStateSuffix = regexp.MustCompile(`,\s*(?:ca|tx|ny|wa|ma|il|nj|oh)(?:\s*(?:,|$|\d|-|\(|\)|/))`)
+
+// CheckLocation, lokasyon metninin hedef dışı bir ülke/bölgeye kilitli remote veya
+// açıkça ABD/Kanada/APAC odaklı non-remote ilan olup olmadığını denetler.
+// Geçerli ise (true, ""), hedef dışı remote bölge ise (false, "hedef dışı remote bölge: " + location),
+// hedef dışı on-site/hybrid bölge ise (false, "hedef dışı lokasyon: " + location) döner.
 func (f *CheapFilter) CheckLocation(location string) (bool, string) {
 	locTrimmed := strings.TrimSpace(location)
 	if locTrimmed == "" {
 		return true, ""
 	}
 	locLower := normalizeLower(locTrimmed)
+
+	hasTarget := false
+	for _, target := range targetRemoteRegions {
+		if containsWord(locLower, target) {
+			hasTarget = true
+			break
+		}
+	}
 
 	isRemote := false
 	for _, kw := range remoteIndicators {
@@ -167,28 +196,33 @@ func (f *CheapFilter) CheckLocation(location string) (bool, string) {
 			break
 		}
 	}
-	if !isRemote {
-		return true, ""
-	}
-
-	hasNonTarget := false
-	for _, region := range nonTargetRemoteRegions {
-		if containsWord(locLower, region) {
-			hasNonTarget = true
-			break
+	if isRemote {
+		hasNonTarget := false
+		for _, region := range nonTargetRemoteRegions {
+			if containsWord(locLower, region) {
+				hasNonTarget = true
+				break
+			}
 		}
-	}
-	if !hasNonTarget {
-		return true, ""
-	}
-
-	for _, target := range targetRemoteRegions {
-		if containsWord(locLower, target) {
+		if !hasNonTarget || hasTarget {
 			return true, ""
 		}
+		return false, "hedef dışı remote bölge: " + location
 	}
 
-	return false, "hedef dışı remote bölge: " + location
+	// Non-remote lokasyonlar: Avrupa/Türkiye/Brüksel sinyali yoksa açık ABD/Kanada/APAC konumlarını ele.
+	if hasTarget {
+		return true, ""
+	}
+	if reUSStateSuffix.MatchString(locLower) {
+		return false, "hedef dışı lokasyon: " + location
+	}
+	for _, region := range nonTargetOnSiteRegions {
+		if containsWord(locLower, region) {
+			return false, "hedef dışı lokasyon: " + location
+		}
+	}
+	return true, ""
 }
 
 // Check, ilanı dört katmanda filtreler:
@@ -273,7 +307,7 @@ func (f *CheapFilter) Check(title, company, description string, source ...string
 		"django only",
 	}
 	for _, pattern := range stackPatterns {
-		if strings.Contains(descLower, pattern) {
+		if i := strings.Index(descLower, pattern); i >= 0 && !reExperienceSoft.MatchString(extractSentenceWindow(descLower, i, i+len(pattern))) {
 			return FilterResult{Rejected: true, Reason: "desc_stack:" + pattern}
 		}
 	}
@@ -291,11 +325,12 @@ func (f *CheapFilter) Check(title, company, description string, source ...string
 		}
 	}
 
-	// Başlıkta açık giriş seviyesi sinyali (junior/graduate/trainee...) varsa yıl şartı AI'ya bırakılır.
-	if !hasEntrySignal(titleLower) {
-		if n := minYearsRequired(fullLower); n >= maxAllowedMinYears {
-			return FilterResult{Rejected: true, Reason: "exp_req_years:" + strconv.Itoa(n)}
-		}
+	// Junior başlığı açıkça zorunlu deneyim veya eğitim şartını kaldırmaz.
+	if n := minYearsRequired(titleLower + "\n" + fullLower); n >= maxAllowedMinYears {
+		return FilterResult{Rejected: true, Reason: "exp_req_years:" + strconv.Itoa(n)}
+	}
+	if educationBarrier(fullLower) {
+		return FilterResult{Rejected: true, Reason: "education_barrier"}
 	}
 
 	return FilterResult{Rejected: false}

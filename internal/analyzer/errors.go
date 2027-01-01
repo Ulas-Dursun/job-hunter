@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-// maxErrBodyBytes, sağlayıcı hata gövdesinden log/hata mesajına taşınacak azami bayt sayısıdır.
+// maxErrBodyBytes, sağlayıcı hata gövdesinden atılacak azami bayt sayısıdır.
 const maxErrBodyBytes = 512
 
 // httpStatusError, AI sağlayıcısından dönen 200 dışı HTTP yanıtını tipli olarak taşır.
@@ -19,13 +19,13 @@ type httpStatusError struct {
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("%s status %d: %s", e.Provider, e.Status, e.Body)
+	return fmt.Sprintf("%s status %d", e.Provider, e.Status)
 }
 
 // newStatusError yanıt gövdesini sınırlı okuyup tipli hata üretir.
 func newStatusError(provider string, resp *http.Response) error {
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyBytes))
-	return &httpStatusError{Provider: provider, Status: resp.StatusCode, Body: string(b)}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrBodyBytes))
+	return &httpStatusError{Provider: provider, Status: resp.StatusCode}
 }
 
 // ErrAIBusy, tüm AI istasyonları geçici olarak (429/503) yanıt vermediğinde döner.
@@ -42,6 +42,16 @@ func isRetryable(err error) bool {
 	var se *httpStatusError
 	if errors.As(err, &se) {
 		return se.Status == http.StatusTooManyRequests || se.Status == http.StatusServiceUnavailable
+	}
+	return false
+}
+
+// isPayloadTooLarge, hatanın HTTP 413 (Payload Too Large / Groq TPM limiti) olup olmadığını söyler.
+// Bu durumda aynı istasyonda uyuyup tekrar denemek yerine sıradaki yedek istasyona hemen geçilir.
+func isPayloadTooLarge(err error) bool {
+	var se *httpStatusError
+	if errors.As(err, &se) {
+		return se.Status == http.StatusRequestEntityTooLarge
 	}
 	return false
 }

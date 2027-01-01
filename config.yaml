@@ -13,6 +13,8 @@ candidate:
   location: "Istanbul"
   status: "new_grad"
   graduation_year: 2026
+  # Optional YYYY-MM-DD (e.g., "2027-05-01"): flags postings with an earlier mandatory start date as watch
+  earliest_start_date: ""
   education: "B.Sc. in Software / Computer Engineering (2021 – 2026) | Coursework: Distributed Systems, Machine Learning, Database Systems"
   mobility_note: "Open to Istanbul/Turkey, Brussels, Amsterdam, Berlin, Munich, Copenhagen, London, Zurich, and EU/Global Remote"
   spoken_languages: "English (Fluent C1/C2), Turkish (Native)"
@@ -129,15 +131,9 @@ candidate:
     - "Ruby on Rails"
     - "SAP"
     - "COBOL"
-    - "QA Engineer"
-    - "Test Engineer"
     - "Manual QA"
     - "QA Analyst"
     - "Manual Test"
-    - "SDET"
-    - "Software Engineer in Test"
-    - "Software Development Engineer in Test"
-    - "Engineer in Test"
     - "Quality Assurance"
     - "Speech Tester"
     - "iOS Developer"
@@ -406,6 +402,8 @@ sources:
       - name: "Typeform"
         token: "typeform"
     lever:
+      - name: "Midas"
+        slug: "getmidas"
       - name: "Deliverect"
         slug: "deliverect"
       - name: "Commencis"
@@ -470,6 +468,18 @@ sources:
     max_age_days: 3
     results_per_keyword: 20
     secondary_keywords_limit: 3
+    # Günlük rotasyon. Ek sorgu açmaz, mevcut bütçeden yer ayırır.
+    rotation_keywords:
+      - "platform engineer"
+      - "site reliability engineer"
+      - "systems engineer"
+      - "software integration engineer"
+      - "test automation engineer"
+      - "developer tools engineer"
+      - "infrastructure engineer"
+      - "devops engineer"
+      - "analytics engineer"
+      - "data engineer"
     location: "Istanbul, Turkey"
     locations:
       - "Istanbul, Turkey"

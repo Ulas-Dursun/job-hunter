@@ -13,13 +13,13 @@ const maxAllowedMinYears = 4
 
 var (
 	// "5 years of experience", "4+ yrs ... experience", "3-5 years experience" (alt sınır alınır)
-	reYearsThenExp = regexp.MustCompile(`(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b[^.!?;\n]{0,40}?(?:experience|erfahrung|ervaring|deneyim|tecrübe|expérience|erfaring)`)
+	reYearsThenExp = regexp.MustCompile(`(\d{1,2})\s*\+?\s*(?:(?:[-–—]|to)\s*\d{1,2}\s*)?(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b[^.!?;\n]{0,40}?(?:experience|erfahrung|ervaring|deneyim|tecrübe|expérience|erfaring)`)
 	// "experience of 4+ years", "Berufserfahrung von mindestens 5 Jahren"
 	reExpThenYears = regexp.MustCompile(`(?:experience|erfahrung|ervaring|deneyim|tecrübe|expérience|erfaring)[^.!?;\n\d]{0,30}(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b`)
 	// "at least 5 years", "at least 5+ years", "minimum of 6 years", "mindestens 4 Jahre", "en az 5 yıl"
 	reMinYears       = regexp.MustCompile(`(?:at least|minimum(?: of)?|min\.|mindestens|en az|minstens|au moins|mindst)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahre[n]?|jaar|yıllık|yıl|ans|års?|år)\b`)
-	reRequiredYears  = regexp.MustCompile(`(?:^|\b)(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?(?:years?|yrs?|yıl|yıllık)\s*(?:required|minimum|mandatory|şart|zorunlu)`)
-	reExperienceSoft = regexp.MustCompile(`\b(?:preferred|optional|desirable|ideally|bonus|nice[- ]to[- ]have|not (?:required|necessary|mandatory)|up to|a plus|is a bonus|maximum|tercih\w*|en fazla|avantaj|zorunlu de[ğg]il|şart de[ğg]il|tercihen)\b`)
+	reRequiredYears  = regexp.MustCompile(`(?:^|\b)(\d{1,2})\s*\+?\s*(?:(?:[-–—]|to)\s*\d{1,2}\s*)?(?:years?|yrs?|yıl|yıllık)(?:,?\s+(?:required|minimum|mandatory|at least|or more|plus|şart|zorunlu)\b|\s*\+)`)
+	reExperienceSoft = regexp.MustCompile(`\b(?:preferred|optional|desirable|ideally|bonus|nice[- ]to[- ]have|not (?:required|necessary|mandatory)|no more than|up to|a plus|is a bonus|maximum|tercih\w*|en fazla|avantaj|zorunlu de[ğg]il|şart de[ğg]il|tercihen)\b`)
 )
 
 // companyClaimPrefixes: sayının öncesindeki bağlamda geçerse ifade şirket/ekip tanıtımıdır
@@ -36,6 +36,9 @@ var companyClaimPrefixes = []string{
 // Örneğin ilanda hem Junior ("1-2 years") hem Mid ("4-6 years") kademesi geçiyorsa veya ekip kıdemi ("seniors with 5+ years")
 // anlatılıyorsa, en küçük geçerli aday şartını (1) baz alır. 13+ yıl ve şirket/ekip tanıtımı kalıpları yok sayılır.
 func minYearsRequired(descLower string) int {
+	// Markdown çıkış karakterlerini yalnızca deneyim karşılaştırmasında kaldır.
+	descLower = strings.ReplaceAll(descLower, `\-`, "-")
+	descLower = strings.ReplaceAll(descLower, `\+`, "+")
 	minFound := 0
 	found := false
 	for _, re := range []*regexp.Regexp{reYearsThenExp, reExpThenYears, reMinYears, reRequiredYears} {
@@ -50,7 +53,7 @@ func minYearsRequired(descLower string) int {
 			}
 			contextBefore := descLower[from:loc[2]]
 			contextBefore = contextBefore[strings.LastIndexAny(contextBefore, ".!?;\n")+1:]
-			if reExperienceSoft.MatchString(extractSentenceWindow(descLower, loc[0], loc[1])) {
+			if reExperienceSoft.MatchString(requirementWindow(descLower, loc[0], loc[1])) {
 				continue
 			}
 			claim := false
@@ -91,7 +94,7 @@ var languageBarrierPatterns = []string{
 	"fluent french", "fluent in french", "french fluent", "french required", "french is required",
 	"fluent in english and french", "fluent in english and dutch", "bilingual fr/nl", "fr/nl", "nl/fr", "french/dutch", "nederlands/frans", "trilingual",
 	"native german", "german native", "native dutch", "native french",
-	"german (c1", "german c1", "german c2", "german (c2", "dutch (c1", "dutch c1",
+	"german b2", "german (b2", "french b2", "dutch b2", "german (c1", "german c1", "german c2", "german (c2", "dutch (c1", "dutch c1",
 	"french (c1", "french c1", "dutch (b2", "french (b2",
 	"verhandlungssicher", "fließend deutsch", "fliessend deutsch", "fließende deutschkenntnisse",
 	"sehr gute deutschkenntnisse", "gute deutschkenntnisse", "deutschkenntnisse", "deutsch c1", "deutsch c2", "muttersprache deutsch",
@@ -107,7 +110,7 @@ var languageSoftWords = []string{
 	"plus", "advantage", "nice to have", "nice-to-have", "preferred", "desirable", "bonus", "beneficial",
 	"optional", "not required", "a plus", "asset", "tercihen", "tercih sebebi", "şart değil", "nicht erforderlich", "niet vereist",
 	"pas requis", "non requis", "pas nécessaire", "pas obligatoire",
-	"not mandatory", "not a requirement", "don't need",
+	"not mandatory", "not necessary", "not a requirement", "don't need",
 	"no french required", "no dutch required", "no german required", "no danish required",
 	"von vorteil", "wünschenswert", "vorteilhaft",
 }
@@ -124,7 +127,7 @@ func hasLanguageBarrier(descLower string) (string, bool) {
 				break
 			}
 			idx := from + i
-			window := extractSentenceWindow(descLower, idx, idx+len(p))
+			window := requirementWindow(descLower, idx, idx+len(p))
 			soft := false
 			for _, w := range languageSoftWords {
 				if containsSoftWord(window, w) {
@@ -139,6 +142,21 @@ func hasLanguageBarrier(descLower string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// "French required, Dutch preferred" gibi listelerde bir sonraki tercihi
+// açıkça zorunlu olan ilk koşula uygulama. Diğer cümlelerde bağlamı koru.
+func requirementWindow(s string, start, end int) string {
+	window := extractSentenceWindow(s, start, end)
+	if comma := strings.IndexByte(s[end:min(end+80, len(s))], ','); comma >= 0 {
+		clause := extractSentenceWindow(s[:end+comma], start, end)
+		for _, suffix := range []string{" required", " mandatory", " at least", " or more", " minimum", " plus"} {
+			if strings.HasSuffix(clause, suffix) {
+				return clause
+			}
+		}
+	}
+	return window
 }
 
 // extractSentenceWindow returns the single sentence/line containing [matchStart, matchEnd],

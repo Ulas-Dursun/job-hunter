@@ -32,6 +32,7 @@ type CandidateConfig struct {
 	Location               string          `yaml:"location"`
 	Status                 string          `yaml:"status"`
 	GraduationYear         int             `yaml:"graduation_year"`
+	EarliestStartDate      string          `yaml:"earliest_start_date"`
 	Education              string          `yaml:"education"`
 	MobilityNote           string          `yaml:"mobility_note"`
 	SpokenLanguages        string          `yaml:"spoken_languages"`

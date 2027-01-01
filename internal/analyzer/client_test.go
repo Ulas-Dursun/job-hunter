@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ulasdursun/job-hunter/internal/config"
 )
 
 func TestCollectEnvKeys(t *testing.T) {
@@ -282,7 +285,7 @@ func TestCallGroq_MinTokensForReasoningAndProviderLabel(t *testing.T) {
 }
 
 func TestParseScoreResponse_SyncsMatchScoreAndActionWithBreakdown(t *testing.T) {
-	// 1. LocationFit: 0.9, SeniorityFit: 1.8 (toplam 7.8) ve match_score: 6.8, action: "watch" -> 7.8 ve "apply"
+	// 1. LocationFit: 0.9, SeniorityFit: 1.8 (toplam 7.8) inceleme talebini tek başına geçersiz kılmaz.
 	raw := `{
 		"reasoning": "Strong Go distributed systems fit for Canonical Graduate Juju team.",
 		"role_family": "primary",
@@ -303,11 +306,8 @@ func TestParseScoreResponse_SyncsMatchScoreAndActionWithBreakdown(t *testing.T) 
 	if err != nil {
 		t.Fatalf("parseScoreResponse failed: %v", err)
 	}
-	if res.MatchScore != 7.8 {
-		t.Errorf("expected MatchScore 7.8, got %v", res.MatchScore)
-	}
-	if res.Action != "apply" {
-		t.Errorf("expected Action %q, got %q", "apply", res.Action)
+	if res.MatchScore != 6.8 || res.Action != "watch" {
+		t.Errorf("expected watch at 6.8, got %+v", res)
 	}
 
 	// 2. LocationFit: 0.0 (toplam 7.2) ve match_score: 2.5, action: "skip" -> 7.2 apply'a EZİLMEMELİ (<= 3.5 ve "skip" kalmalı)
@@ -946,10 +946,10 @@ func TestTailorAndInterview_RetryNextEndpointOnMalformedJSON(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			if calls == 1 {
 				// Empty role_focus_summary triggers validation retry on next endpoint
-				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\"]}"}}]}`))
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\",\"R2\"]}"}}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"Odak Go mikroservisleri.\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\"]}"}}]}`))
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"role_focus_summary\":\"Odak Go mikroservisleri.\",\"technical_questions\":[{\"question\":\"Q1\",\"why_they_ask\":\"W1\",\"answer_strategy\":\"A1\"},{\"question\":\"Q2\",\"why_they_ask\":\"W2\",\"answer_strategy\":\"A2\"},{\"question\":\"Q3\",\"why_they_ask\":\"W3\",\"answer_strategy\":\"A3\"}],\"behavioral_questions\":[{\"question\":\"B1\",\"star_story_guide\":\"S1\"},{\"question\":\"B2\",\"star_story_guide\":\"S2\"}],\"questions_to_ask\":[\"R1\",\"R2\"]}"}}]}`))
 		}))
 		defer srv.Close()
 
@@ -1037,7 +1037,7 @@ func TestExtractJSONObject_StripsThinkBlocksWithBraces(t *testing.T) {
 		t.Errorf("unexpected tailored fit_strategy: %q", tailored.FitStrategy)
 	}
 
-	rawInterview := "<think>Draft {q: 1}</think>\n" + `{"role_focus_summary":"Go odaklı.","technical_questions":[{"question":"Q1","why_they_ask":"W1","answer_strategy":"A1"},{"question":"Q2","why_they_ask":"W2","answer_strategy":"A2"},{"question":"Q3","why_they_ask":"W3","answer_strategy":"A3"}],"behavioral_questions":[{"question":"B1","star_story_guide":"S1"},{"question":"B2","star_story_guide":"S2"}],"questions_to_ask":["R1"]}`
+	rawInterview := "<think>Draft {q: 1}</think>\n" + `{"role_focus_summary":"Go odaklı.","technical_questions":[{"question":"Q1","why_they_ask":"W1","answer_strategy":"A1"},{"question":"Q2","why_they_ask":"W2","answer_strategy":"A2"},{"question":"Q3","why_they_ask":"W3","answer_strategy":"A3"}],"behavioral_questions":[{"question":"B1","star_story_guide":"S1"},{"question":"B2","star_story_guide":"S2"}],"questions_to_ask":["R1","R2"]}`
 	prep, err := parseInterviewResult(rawInterview)
 	if err != nil {
 		t.Fatalf("parseInterviewResult failed with <think> block: %v", err)
@@ -1095,5 +1095,207 @@ func TestPromptBuilder_TwoTierBIDataAnalystCalibration(t *testing.T) {
 		if !strings.Contains(prompt, needle) {
 			t.Errorf("expected two-tier BI/Data Analyst calibration rule %q in prompt", needle)
 		}
+	}
+}
+
+func TestGenerate_FailsOverImmediatelyOn413PayloadTooLarge(t *testing.T) {
+	t.Run("rotates from groq 413 to gemini immediately without sleeping", func(t *testing.T) {
+		var order []string
+		groqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			order = append(order, "groq")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"error":"Request too large for model on tokens per minute (TPM)"}`))
+		}))
+		defer groqSrv.Close()
+
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			order = append(order, "gemini")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"ok\":true}"}}]}`))
+		}))
+		defer geminiSrv.Close()
+
+		client := &LLMClient{
+			endpoints: []providerEndpoint{
+				{provider: ProviderGroq, apiKey: "g1", model: "openai/gpt-oss-120b", baseURL: groqSrv.URL, label: "groq#1"},
+				{provider: ProviderOpenAIComp, apiKey: "k2", model: "gemini-fallback", baseURL: geminiSrv.URL, label: "gemini-compat#1"},
+			},
+			client:      &http.Client{Timeout: 2 * time.Second},
+			baseBackoff: 500 * time.Millisecond,
+		}
+
+		start := time.Now()
+		res, err := client.Generate(context.Background(), "large prompt", 200, 0.1)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("expected clean failover after 413, got error: %v", err)
+		}
+		if res != `{"ok":true}` {
+			t.Errorf("unexpected response: %s", res)
+		}
+		if strings.Join(order, ",") != "groq,gemini" {
+			t.Errorf("expected call order groq,gemini, got %v", order)
+		}
+		if elapsed >= 200*time.Millisecond {
+			t.Errorf("expected immediate failover without backoff sleep, elapsed=%v", elapsed)
+		}
+	})
+
+	t.Run("skips 413 endpoint on subsequent retry round after 429", func(t *testing.T) {
+		var order []string
+		groqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			order = append(order, "groq")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}))
+		defer groqSrv.Close()
+
+		var gemCalls int
+		geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gemCalls++
+			order = append(order, "gemini")
+			if gemCalls == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"ok\":true}"}}]}`))
+		}))
+		defer geminiSrv.Close()
+
+		client := &LLMClient{
+			endpoints: []providerEndpoint{
+				{provider: ProviderGroq, apiKey: "g1", model: "m1", baseURL: groqSrv.URL, label: "groq#1"},
+				{provider: ProviderOpenAIComp, apiKey: "k2", model: "m2", baseURL: geminiSrv.URL, label: "gemini-compat#1"},
+			},
+			client:      &http.Client{Timeout: 2 * time.Second},
+			baseBackoff: 10 * time.Millisecond,
+		}
+
+		res, err := client.Generate(context.Background(), "large prompt", 200, 0.1)
+		if err != nil || res != `{"ok":true}` {
+			t.Fatalf("expected recovery on round 2 skipping groq 413, got res=%q err=%v", res, err)
+		}
+		if strings.Join(order, ",") != "groq,gemini,gemini" {
+			t.Errorf("expected groq to be skipped in round 2 (groq,gemini,gemini), got %v", order)
+		}
+	})
+
+	t.Run("all endpoints 413 returns immediately without backoff sleep", func(t *testing.T) {
+		var calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}))
+		defer srv.Close()
+
+		client := &LLMClient{
+			endpoints: []providerEndpoint{
+				{provider: ProviderGroq, apiKey: "g1", model: "m1", baseURL: srv.URL, label: "groq#1"},
+				{provider: ProviderGroq, apiKey: "g2", model: "m2", baseURL: srv.URL, label: "groq#2"},
+			},
+			client:      &http.Client{Timeout: 2 * time.Second},
+			baseBackoff: 500 * time.Millisecond,
+		}
+
+		start := time.Now()
+		_, err := client.Generate(context.Background(), "huge", 200, 0.1)
+		elapsed := time.Since(start)
+		if err == nil || !isPayloadTooLarge(err) {
+			t.Fatalf("expected 413 error when all endpoints reject payload, got %v", err)
+		}
+		if calls != 2 {
+			t.Errorf("expected exactly 2 calls (1 per endpoint), got %d", calls)
+		}
+		if elapsed >= 200*time.Millisecond {
+			t.Errorf("expected zero backoff sleep when all endpoints return 413, elapsed=%v", elapsed)
+		}
+	})
+}
+
+func TestPromptBuilder_TokenBudgetAndPriorityCompanyMatching(t *testing.T) {
+	priority := make([]string, 60)
+	for i := range priority {
+		priority[i] = fmt.Sprintf("TargetCorp%02d", i+1)
+	}
+	priority[10] = "Glovo"
+	priority[25] = "Dataiku"
+
+	cities := make([]string, 20)
+	for i := range cities {
+		cities[i] = fmt.Sprintf("City%02d", i+1)
+	}
+	cities[0] = "Brussels"
+	cities[1] = "Amsterdam"
+
+	cfg := &config.CandidateConfig{
+		Name:              "Test Candidate",
+		Location:          "Brussels, Belgium",
+		Status:            "Recent Graduate",
+		Education:         "B.Sc. Software Engineering (2026)",
+		MobilityNote:      "Available May 2027",
+		TargetLocations:   cities,
+		PriorityCompanies: priority,
+		Experience: []string{
+			"Software Engineering Trainee at EUROCONTROL (2026) — Go/Python telemetry pipelines",
+			"Seasonal Bartender at Beach Hotel (2024)",
+		},
+		Projects: []string{
+			"Distributed Job Hunter — Go, Redis Streams, Docker, PostgreSQL",
+		},
+		Skills: config.SkillsConfig{
+			Languages:  []string{"Go", "Python", "Java", "SQL"},
+			Frameworks: []string{"Spring Boot", "FastAPI"},
+			Databases:  []string{"PostgreSQL", "Redis"},
+			Infra:      []string{"Docker", "Linux", "GitHub Actions"},
+			Cloud:      []string{"AWS"},
+			Concepts:   []string{"Microservices", "REST APIs"},
+			OS:         []string{"Linux"},
+		},
+		TargetRoles: config.TargetRoles{
+			Primary:   []string{"Backend Engineer", "Software Engineer"},
+			Secondary: []string{"Data Engineer", "Analytics Engineer"},
+		},
+		Seniority: config.SeniorityConfig{
+			Preferred:  []string{"Junior", "New Grad"},
+			Acceptable: []string{"Associate"},
+			Rejected:   []string{"Senior", "Lead", "Principal"},
+		},
+	}
+
+	pb := NewPromptBuilder(cfg)
+	longDesc := strings.Repeat("We build distributed high-throughput microservices across Europe. ", 45) +
+		"\nRequired: 0-2 years experience in Go or Python. Visa sponsorship available for strong applicants.\n" +
+		strings.Repeat("Collaborate with product and platform engineers on resilient APIs. ", 50) +
+		"\nTarget start date: 01-June-2027. Application deadline: 2027-04-15.\n"
+
+	promptMatched := pb.Build("Junior Backend Engineer", "Glovo Spain", "Barcelona, Spain", longDesc)
+	if len(promptMatched) >= 18000 {
+		t.Errorf("prompt exceeds token diet budget: got %d chars (want < 18000)", len(promptMatched))
+	}
+	if !strings.Contains(promptMatched, "Priority target company: YES") {
+		t.Errorf("expected matched priority company line for Glovo")
+	}
+	if strings.Contains(promptMatched, "TargetCorp01") || strings.Contains(promptMatched, "TargetCorp59") {
+		t.Errorf("did not expect full 60-company priority list dumped into prompt")
+	}
+	if strings.Contains(promptMatched, "Bartender") {
+		t.Errorf("expected non-engineering seasonal bullet to be filtered out")
+	}
+	if !strings.Contains(promptMatched, "EUROCONTROL") {
+		t.Errorf("expected engineering experience bullet to be preserved")
+	}
+	if count := strings.Count(promptMatched, "Brussels, Amsterdam, City03"); count != 1 {
+		t.Errorf("expected targetCities interpolated exactly once, got %d", count)
+	}
+	t.Logf("promptMatched length=%d chars (~%d est tokens)", len(promptMatched), len(promptMatched)/4)
+	for _, needle := range []string{"Barcelona", "Paris", "Dublin", "Stockholm", "Warsaw", "Vienna", "Zurich", "Geneva", "London", "tech_fit <= 2.6", "Target start date: 01-June-2027", "Visa sponsorship available"} {
+		if !strings.Contains(promptMatched, needle) {
+			t.Errorf("expected prompt to contain %q", needle)
+		}
+	}
+
+	promptUnmatched := pb.Build("Junior Backend Engineer", "RandomStartup", "Paris, France", longDesc)
+	if strings.Contains(promptUnmatched, "Priority target company: YES") {
+		t.Errorf("did not expect priority line for unmatched company")
 	}
 }

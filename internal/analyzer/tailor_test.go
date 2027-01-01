@@ -84,7 +84,7 @@ func TestParseInterviewResult(t *testing.T) {
 			}
 		],
 		"questions_to_ask": [
-			"What are the main latency bottlenecks in your real-time pipeline?"
+			"What are the main latency bottlenecks in your real-time pipeline?", "How do you test it?"
 		]
 	}`
 
@@ -101,8 +101,8 @@ func TestParseInterviewResult(t *testing.T) {
 	if len(res.BehavioralQuestions) != 2 {
 		t.Errorf("expected 2 behavioral questions, got %d", len(res.BehavioralQuestions))
 	}
-	if len(res.QuestionsToAsk) != 1 {
-		t.Errorf("expected 1 question to ask, got %d", len(res.QuestionsToAsk))
+	if len(res.QuestionsToAsk) != 2 {
+		t.Errorf("expected 2 questions to ask, got %d", len(res.QuestionsToAsk))
 	}
 }
 
@@ -238,7 +238,7 @@ func TestParseInterviewResult_SemanticValidation(t *testing.T) {
 			{"question": "B1", "star_story_guide": "G1"},
 			{"question": "B2", "star_story_guide": "G2"}
 		],
-		"questions_to_ask": ["Ask 1"]
+		"questions_to_ask": ["Ask 1", "Ask 2"]
 	}`
 	if _, err := parseInterviewResult(insufficientTechJSON); err == nil {
 		t.Errorf("expected error for fewer than 3 technical_questions, got nil")
@@ -256,7 +256,7 @@ func TestParseInterviewResult_SemanticValidation(t *testing.T) {
 			{"question": "B1", "star_story_guide": "G1"},
 			{"question": "B2", "star_story_guide": "G2"}
 		],
-		"questions_to_ask": ["Ask 1"]
+		"questions_to_ask": ["Ask 1", "Ask 2"]
 	}`
 	if _, err := parseInterviewResult(emptyTechAnswerJSON); err == nil {
 		t.Errorf("expected error for empty technical question answer strategy, got nil")
@@ -273,14 +273,14 @@ func TestParseInterviewResult_SemanticValidation(t *testing.T) {
 		"behavioral_questions": [
 			{"question": "B1", "star_story_guide": "G1"}
 		],
-		"questions_to_ask": ["Ask 1"]
+		"questions_to_ask": ["Ask 1", "Ask 2"]
 	}`
 	if _, err := parseInterviewResult(insufficientBehJSON); err == nil {
 		t.Errorf("expected error for fewer than 2 behavioral_questions, got nil")
 	}
 
-	// 4. Davranışsal soruda star_story_guide boş
-	emptyBehGuideJSON := `{
+	// 4. Davranışsal soru boş
+	emptyBehQuestionJSON := `{
 		"role_focus_summary": "Focus",
 		"technical_questions": [
 			{"question": "Q1", "why_they_ask": "W", "answer_strategy": "A1"},
@@ -289,12 +289,12 @@ func TestParseInterviewResult_SemanticValidation(t *testing.T) {
 		],
 		"behavioral_questions": [
 			{"question": "B1", "star_story_guide": "G1"},
-			{"question": "B2", "star_story_guide": ""}
+			{"question": "", "profile_evidence": ""}
 		],
-		"questions_to_ask": ["Ask 1"]
+		"questions_to_ask": ["Ask 1", "Ask 2"]
 	}`
-	if _, err := parseInterviewResult(emptyBehGuideJSON); err == nil {
-		t.Errorf("expected error for empty star_story_guide, got nil")
+	if _, err := parseInterviewResult(emptyBehQuestionJSON); err == nil {
+		t.Errorf("expected error for empty behavioral question, got nil")
 	}
 
 	// 5. Reverse sorular (questions_to_ask) boş dizi
@@ -327,7 +327,7 @@ func TestParseInterviewResult_SemanticValidation(t *testing.T) {
 			{"question": "B1", "star_story_guide": "G1"},
 			{"question": "B2", "star_story_guide": "G2"}
 		],
-		"questions_to_ask": ["   "]
+		"questions_to_ask": ["   ", "Ask 2"]
 	}`
 	if _, err := parseInterviewResult(emptyReverseItemJSON); err == nil {
 		t.Errorf("expected error for empty string in questions_to_ask, got nil")

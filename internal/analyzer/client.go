@@ -214,12 +214,6 @@ func (c *LLMClient) Generate(ctx context.Context, prompt string, maxTokens int, 
 		return "", fmt.Errorf("missing AI API key (set GEMINI_API_KEY or GROQ_API_KEY in .env)")
 	}
 
-	if c.limiter != nil {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return "", fmt.Errorf("rate limiter: %w", err)
-		}
-	}
-
 	temp := 0.25
 	if len(temperature) > 0 && temperature[0] >= 0 {
 		temp = temperature[0]
@@ -227,13 +221,26 @@ func (c *LLMClient) Generate(ctx context.Context, prompt string, maxTokens int, 
 
 	var lastErr error
 	maxRounds := 2
+	// skipEndpoints, bu çağrıda 413 (Payload Too Large / TPM aşımı) dönen istasyonları işaretler;
+	// aynı istasyonda tekrar denemek/uyumak yerine sıradaki istasyona hemen geçilir.
+	skipEndpoints := make([]bool, n)
 	for round := 0; round < maxRounds; round++ {
 		startIdx := int(c.cursor.Load() % uint64(n))
 		sawRetryable := false
 
 		for step := 0; step < n; step++ {
 			idx := (startIdx + step) % n
+			if skipEndpoints[idx] {
+				continue
+			}
 			ep := c.endpoints[idx]
+
+			// Her HTTP denemesi, yedek anahtarlar dahil, ayrı kota tüketir.
+			if c.limiter != nil {
+				if err := c.limiter.Wait(ctx); err != nil {
+					return "", fmt.Errorf("rate limiter: %w", err)
+				}
+			}
 
 			var rawText string
 			var err error
@@ -255,19 +262,42 @@ func (c *LLMClient) Generate(ctx context.Context, prompt string, maxTokens int, 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			if isFailoverRetryable(ctx, err) {
+			payloadTooLarge := isPayloadTooLarge(err)
+			if payloadTooLarge {
+				skipEndpoints[idx] = true
+			} else if isFailoverRetryable(ctx, err) {
 				sawRetryable = true
+			} else {
+				// Yetki hatasında diğer anahtar geçerli olabilir. Bozuk isteği tekrar yayma.
+				var httpErr *httpStatusError
+				if errors.As(err, &httpErr) && httpErr.Status != http.StatusUnauthorized && httpErr.Status != http.StatusForbidden {
+					return "", err
+				}
 			}
 
 			nextIdx := (idx + 1) % n
+			hasRemaining := false
+			for probe := 1; probe < n; probe++ {
+				cand := (idx + probe) % n
+				if !skipEndpoints[cand] {
+					nextIdx = cand
+					hasRemaining = true
+					break
+				}
+			}
 			c.cursor.Store(uint64(nextIdx))
 
-			if step+1 < n {
+			if hasRemaining && step+1 < n {
 				slog.Warn("ai failover: istasyon meşgul/limitli, sıradaki yedek anahtara geçiliyor...",
 					"failed_endpoint", ep.label,
 					"next_endpoint", c.endpoints[nextIdx].label,
+					"payload_too_large", payloadTooLarge,
 				)
 				continue
+			}
+
+			if payloadTooLarge && !hasRemaining && !sawRetryable {
+				return "", err
 			}
 
 			if sawRetryable {
@@ -453,7 +483,7 @@ func isFailoverRetryable(ctx context.Context, err error) bool {
 	var se *httpStatusError
 	if errors.As(err, &se) {
 		switch se.Status {
-		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout:
+		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusRequestEntityTooLarge:
 			return true
 		}
 		return false

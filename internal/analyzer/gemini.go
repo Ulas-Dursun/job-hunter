@@ -21,7 +21,7 @@ import (
 var ErrMalformedAIOutput = errors.New("malformed AI output")
 
 var (
-	reFlexFloat  = regexp.MustCompile(`[-+]?\d+(?:\.\d+)?`)
+	reFlexFloat  = regexp.MustCompile(`^[-+]?\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?$`)
 	reThinkBlock = regexp.MustCompile(`(?is)<think>.*?</think>`)
 )
 
@@ -37,7 +37,7 @@ func extractJSONObject(raw string) (string, error) {
 	start := strings.Index(cleaned, "{")
 	end := strings.LastIndex(cleaned, "}")
 	if start == -1 || end == -1 || end < start {
-		return "", fmt.Errorf("no valid JSON object in response: %s", truncateUTF8(cleaned, 200))
+		return "", errors.New("no valid JSON object in response")
 	}
 	return cleaned[start : end+1], nil
 }
@@ -46,7 +46,7 @@ func extractJSONObject(raw string) (string, error) {
 func parseFlexFloat(raw json.RawMessage) (float64, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return 0, nil
+		return 0, errors.New("missing numeric score")
 	}
 
 	var num float64
@@ -58,18 +58,16 @@ func parseFlexFloat(raw json.RawMessage) (float64, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return 0, err
 	}
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, nil
+	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
+	if !reFlexFloat.MatchString(s) {
+		return 0, errors.New("invalid numeric score")
 	}
-	if idx := strings.Index(s, "/"); idx != -1 {
-		s = strings.TrimSpace(s[:idx])
+	value, _, _ := strings.Cut(s, "/")
+	num, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		return 0, errors.New("invalid numeric score")
 	}
-	s = strings.ReplaceAll(s, ",", ".")
-	if m := reFlexFloat.FindString(s); m != "" {
-		return strconv.ParseFloat(m, 64)
-	}
-	return strconv.ParseFloat(s, 64)
+	return num, nil
 }
 
 // ScoreBreakdown, AI eşleşme puanının nesnel alt bileşenlerini tutar.
@@ -201,11 +199,9 @@ func (g *GeminiAnalyzer) Analyze(
 	title, company, location, description string,
 ) (*ScoreResult, error) {
 	prompt := g.builder.Build(title, company, location, description)
-	result, err := generateWithParseRetry(ctx, g.client, prompt, g.maxTok, 0.10, "ai analyzer", parseResult)
-	if err == nil {
-		ApplyEligibility(result, title, description)
-	}
-	return result, err
+	return generateWithParseRetry(ctx, g.client, prompt, g.maxTok, 0.10, "ai analyzer", func(raw string) (*ScoreResult, error) {
+		return parseJobResult(raw, title, description)
+	})
 }
 
 func generateWithParseRetry[T any](
@@ -248,6 +244,10 @@ func generateWithParseRetry[T any](
 }
 
 func parseResult(text string) (*ScoreResult, error) {
+	return parseJobResult(text, "", "")
+}
+
+func parseJobResult(text, title, description string) (*ScoreResult, error) {
 	jsonStr, err := extractJSONObject(text)
 	if err != nil {
 		return nil, err
@@ -258,98 +258,51 @@ func parseResult(text string) (*ScoreResult, error) {
 		return nil, fmt.Errorf("parsing score JSON: %w", err)
 	}
 
-	rawMatchOutOfRange := result.MatchScore < 0 || result.MatchScore > 10
-	if result.MatchScore < 0 {
-		result.MatchScore = 0
+	// Eksik bir model yanıtı geçerli puan veya bildirim üretmemeli.
+	if result.ScoreBreakdown == nil || result.SkillOverlap == nil || result.MissingSkills == nil || result.RedFlags == nil || strings.TrimSpace(result.Reasoning) == "" {
+		return nil, errors.New("incomplete score response")
 	}
-	if result.MatchScore > 10 {
-		result.MatchScore = 10
+	switch result.RoleFamily {
+	case "backend":
+		result.RoleFamily = "primary" // Eski model etiketi.
+	case "primary", "secondary":
+	default:
+		return nil, errors.New("invalid role family")
 	}
-
-	langBarrier := hasLanguageBarrier(result.RedFlags, result.MissingSkills)
+	switch result.Action {
+	case "apply", "watch", "skip":
+	default:
+		return nil, errors.New("invalid score action")
+	}
+	result.MatchScore = clampFloat(result.MatchScore, 0, 10)
+	b := result.ScoreBreakdown
+	b.TechFit = clampFloat(b.TechFit, 0, 5)
+	b.SeniorityFit = clampFloat(b.SeniorityFit, 0, 2.5)
+	b.DomainFit = clampFloat(b.DomainFit, 0, 1.5)
+	b.LocationFit = clampFloat(b.LocationFit, 0, 1)
+	if hasLanguageBarrier(result.RedFlags, result.MissingSkills) {
+		b.LocationFit = 0
+	}
 	stackMismatch := hasPrimaryStackMismatch(result.RedFlags, result.MissingSkills, result.Reasoning)
-
-	if b := result.ScoreBreakdown; b != nil {
-		b.TechFit = clampFloat(b.TechFit, 0, 5.0)
-		b.SeniorityFit = clampFloat(b.SeniorityFit, 0, 2.5)
-		b.DomainFit = clampFloat(b.DomainFit, 0, 1.5)
-		b.LocationFit = clampFloat(b.LocationFit, 0, 1.0)
-
-		if langBarrier {
-			b.LocationFit = 0.0
-		}
-
-		techFitCapped := false
-		if !langBarrier && stackMismatch && b.TechFit > 2.6 {
-			b.TechFit = 2.6
-			techFitCapped = true
-		}
-
-		// Alt bileşenlerden herhangi biri doluysa toplam ile match_score arasındaki tutarsızlığı kontrol et.
-		if !rawMatchOutOfRange && (b.TechFit > 0 || b.SeniorityFit > 0 || b.DomainFit > 0 || b.LocationFit > 0) {
-			breakdownSum := b.TechFit + b.SeniorityFit + b.DomainFit + b.LocationFit
-			breakdownSum = clampFloat(math.Round(breakdownSum*10)/10, 0.0, 10.0)
-			diff := math.Abs(breakdownSum - result.MatchScore)
-			bonusDelta := math.Round((result.MatchScore-breakdownSum)*100) / 100
-			validBonus := !langBarrier && !stackMismatch && !techFitCapped &&
-				b.LocationFit > 0.5 && b.SeniorityFit >= 1.7 && b.TechFit >= 3.0 &&
-				bonusDelta > 0 && bonusDelta <= 0.9
-
-			if diff > 0.5 && !techFitCapped && !langBarrier && !validBonus {
-				slog.Warn("ai score_breakdown ile match_score arasında tutarsızlık tespit edildi, breakdown toplamı esas alınıyor",
-					"breakdown_sum", breakdownSum,
-					"original_match_score", result.MatchScore,
-					"diff", diff,
-				)
-			}
-
-			if langBarrier || b.LocationFit <= 0.1 {
-				if result.MatchScore > 3.5 {
-					result.MatchScore = 3.5
-				}
-				result.Action = "skip"
-			} else if techFitCapped {
-				result.MatchScore = breakdownSum
-				result.Action = deriveActionFromScore(result.MatchScore)
-			} else if result.MatchScore < 5.0 || result.Action == "skip" {
-				if breakdownSum < result.MatchScore && diff > 0.15 {
-					result.MatchScore = breakdownSum
-				}
-				if result.MatchScore < 5.0 {
-					result.Action = "skip"
-				}
-			} else if diff > 0.15 {
-				explicitHardCap := result.MatchScore <= 6.5 && strings.Contains(strings.ToLower(result.Reasoning), "hard cap")
-				if validBonus {
-					result.MatchScore = clampFloat(result.MatchScore, 0.0, 10.0)
-					result.Action = deriveActionFromScore(result.MatchScore)
-				} else if !explicitHardCap {
-					result.MatchScore = breakdownSum
-					result.Action = deriveActionFromScore(result.MatchScore)
-				}
-			}
-		} else if langBarrier {
-			if result.MatchScore > 3.5 {
-				result.MatchScore = 3.5
-			}
-			result.Action = "skip"
-		}
-
-	} else if langBarrier {
-		if result.MatchScore > 3.5 {
-			result.MatchScore = 3.5
-		}
-		result.Action = "skip"
+	if stackMismatch {
+		b.TechFit = math.Min(b.TechFit, 2.6)
 	}
 
-	ApplyEligibility(&result, "", "")
+	// Bileşen toplamı modelin temkinli kararını başvuruya yükseltmemeli.
+	// Sadece güçlü ve uyumlu profillerde sınırlı mimari/şirket bonusunu koru.
+	sum := math.Round((b.TechFit+b.SeniorityFit+b.DomainFit+b.LocationFit)*10) / 10
+	delta := math.Round((result.MatchScore-sum)*100) / 100
+	bonus := !stackMismatch && b.LocationFit > 0.5 && b.SeniorityFit >= 1.7 && b.TechFit >= 3 && delta > 0 && delta <= 0.9
+	if b.LocationFit > 0.1 && !bonus && math.Abs(delta) > 0.15 {
+		if result.Action != "apply" || result.MatchScore < 7 {
+			result.MatchScore = math.Min(result.MatchScore, sum)
+		} else {
+			result.MatchScore = sum
+		}
+	}
+	ApplyEligibility(&result, title, description)
 	return &result, nil
 }
-
-var (
-	seniorTitle      = regexp.MustCompile(`(?i)\b(?:senior|sr|principal|staff (?:engineer|software|platform|backend|data|site reliability)|director|team lead|tech lead|head of|kıdemli|lider yazılım|engineering lead|lead (?:software|cloud|platform|data|backend|engineer|developer))\b`)
-	workPermitReview = regexp.MustCompile(`(?i)\b(?:no (?:visa |work permit )?sponsorship|(?:cannot|can't|unable to|do not|will not|won't) (?:provide |offer )?sponsor|sponsorship (?:is )?(?:not (?:available|offered|provided|possible|stated|explicitly)|unavailable|unclear|unknown|unconfirmed)|must (?:already )?(?:be authori[sz]ed|have (?:the )?(?:legal )?right to work|hold [^.\n]{0,28}permit)|(?:right to work|work authori[sz]ation|work permit|citizenship) [^.!?\n]{0,30}required|çalışma izni (?:şart|zorunlu)|vize sponsorluğu (?:yok|verilme))`)
-)
 
 // ApplyEligibility, mevcut kayıtlar ve yeni LLM çıktılarında aynı sınırları uygular.
 // Başvuru hakkı bilinmiyorsa doğru karar incelemedir. Puan hiçbir zaman yükseltilmez.
@@ -367,22 +320,29 @@ func ApplyEligibility(r *ScoreResult, title, description string) {
 		r.RedFlags = append([]string{reason}, r.RedFlags...)
 	}
 	flags := strings.Join(r.RedFlags, "\n")
-	years := filter.RequiredYears(title + "\n" + description)
+	state, reason := filter.EligibilityReview(title, description)
 	switch {
-	case seniorTitle.MatchString(title):
-		capScore(3.5, "Başlık kıdemli veya lider seviye.")
-	case years >= 4:
-		capScore(3.5, fmt.Sprintf("Asgari deneyim %d yıl. Hedef 0–2 yıl.", years))
-	case filter.RequiresLanguage(description) || hasLanguageBarrier(r.RedFlags, r.MissingSkills):
+	case state == "blocked":
+		capScore(3.5, reason)
+	case hasLanguageBarrier(r.RedFlags, r.MissingSkills):
 		capScore(3.5, "Zorunlu dil koşulu profille uyuşmuyor.")
-	case r.ScoreBreakdown != nil && r.ScoreBreakdown.LocationFit <= 0.1:
-		capScore(3.5, "Konum veya çalışma hakkı uyumsuz.")
-	case years == 3:
-		capScore(6.5, "3 yıl deneyim isteniyor. Kıdem şartını kontrol et.")
-	case workPermitReview.MatchString(description) || workPermitReview.MatchString(flags):
+	// İzin şartı varsa düşük konum puanı tek başına kesin ret kanıtı değildir.
+	// Benzer şekilde güçlü teknik eşleşmeli Avrupa teknoloji merkezi ilanlarında (örn. Barcelona/Paris)
+	// açık bir non-EU/kısıtlayıcı lokasyon engeli yoksa 3.5 skip yerine incelemeye (watch) al.
+	case r.ScoreBreakdown != nil && r.ScoreBreakdown.LocationFit <= 0.1 && !filter.PermitReview(flags) && !filter.PermitReview(description):
+		if isLikelyEUHubWithoutHardBan(r, title, description, flags) {
+			capScore(6.8, "Avrupa lokasyonu ve çalışma hakkı koşulunu doğrula.")
+		} else {
+			capScore(3.5, "Konum veya çalışma hakkı uyumsuz.")
+		}
+	case state == "review":
+		capScore(6.5, reason)
+	case filter.PermitReview(flags):
 		capScore(6.8, "Çalışma hakkı veya sponsorluk koşulunu doğrula.")
 	case r.ScoreBreakdown != nil && r.ScoreBreakdown.SeniorityFit < 1.7 && r.MatchScore >= 7:
 		capScore(6.8, "Yeni mezun uygunluğu belirsiz.")
+	case strings.EqualFold(r.Action, "watch") && r.MatchScore >= 7:
+		capScore(6.8, "Model inceleme önerdi. Gerekçeyi doğrula.")
 	case strings.EqualFold(r.Action, "skip") && r.MatchScore >= 7:
 		capScore(6.8, "Modelin eleme gerekçesi ile puanı çelişiyor.")
 	}
@@ -408,38 +368,56 @@ func containsAny(s string, needles []string) bool {
 	return false
 }
 
+var (
+	reExplicitLocDisqualifier = regexp.MustCompile(`(?i)\b(?:remote locked|locked to|outside (?:the )?(?:eu|europe)|not in europe|non[- ]eu|us only|u\.s\. only|usa only|united states|canada only|on[- ]site in (?:the )?(?:us|usa|canada|india|china|australia|apac|latam|ksa|japan|singapore|dubai|uae|brazil|mexico|korea)|tokyo|japan|singapore|dubai|uae|brazil|mexico|india|sydney|australia|seoul|south korea|china|hong kong|no (?:visa |work permit )?sponsorship|no relocation|must reside in|ksa|saudi|apac|latam)\b`)
+	reEUHubSignal             = regexp.MustCompile(`(?i)\b(?:belgium|brussels|bruxelles|leuven|antwerp|netherlands|amsterdam|rotterdam|eindhoven|utrecht|germany|berlin|munich|frankfurt|hamburg|luxembourg|denmark|copenhagen|spain|barcelona|madrid|france|paris|lyon|ireland|dublin|sweden|stockholm|poland|warsaw|krakow|austria|vienna|switzerland|zurich|zürich|geneva|genève|united kingdom|london|edinburgh|portugal|lisbon|italy|milan|rome|finland|helsinki|norway|oslo|czech|prague|romania|bucharest|estonia|tallinn)\b`)
+)
+
+// isLikelyEUHubWithoutHardBan, LocationFit <= 0.1 olsa bile teknik eşleşmesi güçlü (tech_fit >= 3.5)
+// ve açıkça AB-dışı/kısıtlayıcı olmayan Avrupa ilanlarının 3.5 skip'e düşmesini önler.
+func isLikelyEUHubWithoutHardBan(r *ScoreResult, title, description, flags string) bool {
+	if r == nil || r.ScoreBreakdown == nil || r.ScoreBreakdown.TechFit < 3.5 {
+		return false
+	}
+	if reExplicitLocDisqualifier.MatchString(flags) || reExplicitLocDisqualifier.MatchString(description) || reExplicitLocDisqualifier.MatchString(r.Reasoning) {
+		return false
+	}
+	// Yalnızca başlık ve ilan açıklamasındaki somut Avrupa şehir/ülke sinyaline bak;
+	// r.Reasoning içindeki "not in Europe" gibi olumsuz cümlelerle yanlış kurtarma yapma.
+	return reEUHubSignal.MatchString(title + " " + description)
+}
+
 // hasLanguageBarrier, zorunlu Almanca/Felemenkçe/Fransızca vb. dil bariyeri olup olmadığını kontrol eder.
 // "preferred", "asset", "plus", "nice to have" içeren istisnaları elemez.
 func hasLanguageBarrier(redFlags, missingSkills []string) bool {
-	softExceptions := []string{"preferred", "asset", "plus", "nice to have", "nice-to-have", "optional", "not required", "not mandatory", "no french required", "no dutch required", "no german required"}
+	softExceptions := []string{"preferred", "desirable", "advantage", "bonus", "beneficial", "asset", "plus", "nice to have", "nice-to-have", "optional", "not required", "not mandatory", "not necessary", "no french required", "no dutch required", "no german required"}
 	reqWords := []string{"mandatory", "required", "requires", "fluency", "fluent", "native", "c1", "c2", "b2", "must speak", "must be fluent"}
 	langWords := []string{"german", "dutch", "french", "spanish", "italian", "polish", "danish"}
 	directMissingPhrases := []string{
 		"native-level german",
 		"german language fluency",
 		"dutch language skills",
-		"french language",
+		"fluent french",
+		"french required",
+		"french c1",
+		"french b2",
+		"mandatory french",
 		"dutch fluency",
 		"german fluency",
 	}
 
-	for _, item := range redFlags {
-		lower := strings.ToLower(item)
-		if containsAny(lower, softExceptions) {
-			continue
-		}
-		if (containsAny(lower, reqWords) && containsAny(lower, langWords)) || containsAny(lower, directMissingPhrases) {
-			return true
-		}
-	}
-
-	for _, item := range missingSkills {
-		lower := strings.ToLower(item)
-		if containsAny(lower, softExceptions) {
-			continue
-		}
-		if (containsAny(lower, reqWords) && containsAny(lower, langWords)) || containsAny(lower, directMissingPhrases) {
-			return true
+	for _, group := range [][]string{redFlags, missingSkills} {
+		for _, item := range group {
+			lower := strings.ToLower(item)
+			if filter.RequiresLanguage(lower) {
+				return true
+			}
+			if containsAny(lower, softExceptions) {
+				continue
+			}
+			if (containsAny(lower, reqWords) && containsAny(lower, langWords)) || containsAny(lower, directMissingPhrases) {
+				return true
+			}
 		}
 	}
 
