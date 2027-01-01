@@ -9,7 +9,7 @@ const script = readFileSync(__dirname + '/../web/app.js', 'utf8')
 function dashboard() {
     const elements = new Map()
     for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
-        elements.set(id, {classList: {toggle() {}}, setAttribute() {}})
+        elements.set(id, {style: {}, classList: {toggle() {}}, setAttribute() {}})
     }
     const document = {
         addEventListener() {}, querySelectorAll: () => [],
@@ -36,7 +36,7 @@ test('junior AND region AND (backend OR cloud), independent feed and board statu
     for (const filter of ['junior','backend','devops','tr']) app.setCategory(filter)
     assert.deepEqual(ids(), ['a', 'b'])
     app.setViewMode('kanban')
-    assert.deepEqual(ids(), ['a', 'b', 'e'])
+    assert.deepEqual(ids(), ['a', 'b', 'c', 'd', 'e'])
     app.setStatus('applied')
     app.setViewMode('feed')
     assert.deepEqual(ids(), ['a', 'b'])
@@ -226,4 +226,214 @@ test('future timestamps, graduate boundaries, regional shortcuts and full reset'
     assert.equal(app.STATE.filteredJobs[0].id,'tr')
     app.resetFilters()
     assert.equal(app.STATE.filteredJobs.length,2)
+})
+
+test('daily shortlist prioritizes Europe, groups two sources and retains different jobs', () => {
+    const app = dashboard()
+    const eu = {...job('eu','Backend Developer','Brussels'), company:'Beyond Sports', ai_action:'apply', eligibility:'clear', availability:'open'}
+    app.STATE.rawJobs = [
+        {...eu,id:'tr',location:'İzmir'}, eu, {...eu,id:'copy',source:'indeed'},
+        {...eu,id:'other',title:'Platform Engineer',availability:'unknown'},
+        {...eu,id:'wise',availability:'closed'}, {...eu,id:'blocked',eligibility:'blocked'},
+        {...eu,id:'done',status:'applied'}, {...eu,id:'past',deadline:'2026-12-07'}
+    ]
+    app.setQueue('daily')
+    assert.deepEqual(Array.from(app.STATE.filteredJobs,j=>j.id),['eu','other','tr'])
+    assert.match(app.similarPostings(eu),/indeed/)
+    app.setQueue('all')
+    assert.equal(app.STATE.filteredJobs.length,8)
+    app.STATE.rawJobs = Array.from({length:15},(_,i)=>({...eu,id:String(i),company:String(i)}))
+    app.setQueue('daily')
+    assert.equal(app.STATE.filteredJobs.length,10)
+})
+
+test('deadline and follow-up queues respect local day boundaries and tracking status', () => {
+    const app = dashboard()
+    const rows = [{...job('a'),deadline:'2027-01-01'}, {...job('b'),deadline:'2027-01-08'},
+        {...job('c'),deadline:'2027-01-09'}, {...job('d'),deadline:'2026-12-31',status:'applied',follow_up_at:'2027-01-01'},
+        {...job('e'),availability:'closed'}, {...job('f'),eligibility:'review',availability:'open'}]
+    const ids = q => Array.from(app.queueJobs(rows,q,'2027-01-01'),j=>j.id)
+    assert.deepEqual(ids('deadline'),['a','b'])
+    assert.deepEqual(ids('closed'),['d','e'])
+    assert.deepEqual(ids('due'),['d'])
+    assert.ok(ids('review').includes('f'))
+    assert.equal(rows[3].status,'applied')
+})
+
+test('manual records remain unscored and ATS controls reject lookalike domains', () => {
+    const app = dashboard()
+    const row = {...job('m'),source:'manual',match_score:null,eligibility_reason:'<img>',missing_skills:['SQL']}
+    for (const render of [app.renderJobCard,app.renderKanbanCard]) {
+        assert.match(render(row),/Puansız/)
+        assert.doesNotMatch(render(row),/<img>|>0\.0</)
+    }
+    assert.match(app.renderJobCard(row),/Eksik · SQL/)
+    assert.ok(app.supportsATS('https://jobs.smartrecruiters.com/Wise/744000156354869'))
+    assert.ok(!app.supportsATS('https://jobs.smartrecruiters.com.example.org/Wise/123'))
+    assert.equal(app.safeRawUrl('https://user:pass@example.org'),'#')
+    assert.equal(app.safeRawUrl('/relative'),'#')
+})
+
+test('switching to interview does not spend quota and cleanup reloads retained records', async () => {
+    const app = dashboard()
+    let generated = 0
+    app.STATE.rawJobs = [job('a'),job('b')]
+    app.API.updateStatus = async () => ({status:'interview'})
+    app.API.interviewPrep = async () => { generated++ }
+    await app.updateJobStatus('a','interview')
+    assert.equal(generated,0)
+    app.closeClearModal = () => {}
+    app.API.clearAll = async () => {}
+    app.API.getJobs = async () => ({jobs:[app.STATE.rawJobs[0]]})
+    await app.executeClearAll()
+    assert.deepEqual(Array.from(app.STATE.rawJobs,j=>j.status),['interview'])
+})
+
+test('board search, employer, score and status survive feed reset independently', () => {
+    const app = dashboard()
+    app.STATE.rawJobs = [job('a'),{...job('b'),company:'Other',status:'applied'}]
+    app.chooseCompany('Demo')
+    app.setViewMode('kanban')
+    app.STATE.search = 'Other'
+    app.setStatus('applied')
+    app.setKanbanMinScore(7)
+    app.setViewMode('feed')
+    assert.equal(app.STATE.search,'')
+    assert.deepEqual(Array.from(app.STATE.companies),['Demo'])
+    app.resetFilters()
+    app.setViewMode('kanban')
+    assert.equal(app.STATE.search,'Other')
+    assert.equal(app.STATE.status,'applied')
+    assert.equal(app.STATE.kanbanMinScore,7)
+    assert.deepEqual(Array.from(app.STATE.filteredJobs,j=>j.id),['b'])
+})
+
+test('addManual trims fields, rejects non-HTTPS and blank title/company, and handles 409 duplicate cleanly', async () => {
+    const app = dashboard()
+    const saved = []
+    let nextResp = () => ({ ok: true, status: 201, json: async () => ({ id: 'm1', ...saved.at(-1), source: 'manual', status: 'new', match_score: null }) })
+    app.fetch = async (url, opts) => {
+        saved.push(JSON.parse(opts.body))
+        return nextResp()
+    }
+    const makeForm = (entries) => ({
+        _data: entries,
+        _btn: { disabled: false },
+        querySelector() { return this._btn },
+        reset() { this._reset = true }
+    })
+    app.FormData = class {
+        constructor(form) { this._entries = Object.entries(form._data) }
+        [Symbol.iterator]() { return this._entries[Symbol.iterator]() }
+    }
+    const errEl = app.document.getElementById('manual-error')
+    const dialog = app.document.getElementById('manual')
+    dialog.close = () => { dialog.closed = true }
+
+    // Rejects non-HTTPS
+    await app.addManual(makeForm({ title: '  Backend Eng  ', company: ' Acme ', url: ' http://example.org/job ' }))
+    assert.equal(saved.length, 0)
+    assert.match(errEl.textContent, /HTTPS/)
+
+    // Rejects blank title/company after trimming
+    await app.addManual(makeForm({ title: '   ', company: 'Acme', url: 'https://example.org/job' }))
+    assert.equal(saved.length, 0)
+    assert.match(errEl.textContent, /boş/)
+
+    // Trims URL/fields and saves valid HTTPS entry
+    const valid = makeForm({ title: '  Junior Go Dev  ', company: '  Acme Labs  ', url: '  https://example.org/jobs/1  ', location: '  Berlin  ' })
+    await app.addManual(valid)
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].title, 'Junior Go Dev')
+    assert.equal(saved[0].company, 'Acme Labs')
+    assert.equal(saved[0].url, 'https://example.org/jobs/1')
+    assert.equal(saved[0].location, 'Berlin')
+    assert.equal(valid._reset, true)
+    assert.equal(dialog.closed, true)
+    assert.equal(valid._btn.disabled, false)
+
+    // Handles 409 duplicate cleanly without throwing or closing
+    dialog.closed = false
+    nextResp = () => ({ ok: false, status: 409, json: async () => ({ error: 'Bu ilan zaten kayıtlı' }) })
+    const dup = makeForm({ title: 'Junior Go Dev', company: 'Acme Labs', url: 'https://example.org/jobs/1' })
+    await app.addManual(dup)
+    assert.equal(errEl.textContent, 'Bu ilan zaten kayıtlı')
+    assert.equal(dialog.closed, false)
+    assert.equal(dup._btn.disabled, false)
+})
+
+test('checkPosting calls ATS check endpoint and updates job availability in state', async () => {
+    const app = dashboard()
+    const item = { ...job('gh1'), url: 'https://boards.greenhouse.io/acme/jobs/12345', availability: 'unknown', status: 'new' }
+    app.STATE.rawJobs = [item]
+    app.STATE.selectedJob = item
+    const calls = []
+    app.fetch = async (url, opts) => {
+        calls.push({ url, method: opts.method })
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ availability: 'open', checked_at: '2027-01-01T10:00:00Z', status: 'new', ai_action: 'apply' })
+        }
+    }
+    await app.checkPosting(false)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, '/api/jobs/gh1/check')
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(app.STATE.rawJobs[0].availability, 'open')
+    assert.equal(app.STATE.rawJobs[0].checked_at, '2027-01-01T10:00:00Z')
+    assert.equal(app.STATE.selectedJob.availability, 'open')
+    assert.equal(app.document.getElementById('ats-check').disabled, false)
+})
+
+test('openDetailModal with own_words disables tailor and outreach buttons without calling AI endpoints', () => {
+    const app = dashboard()
+    const el = id => {
+        const node = app.document.getElementById(id)
+        if (node && !node.classList.add) node.classList.add = () => {}
+        if (node && !node.classList.remove) node.classList.remove = () => {}
+        if (node && !node.focus) node.focus = () => {}
+        return node
+    }
+    // Prepare element methods used by openDetailModal
+    for (const id of [
+        'modal-tracking-saved-badge', 'modal-breakdown-container', 'modal-tailor-container',
+        'tailor-warning-banner', 'tailor-fit-strategy-card', 'tailor-loading',
+        'outreach-warning-banner', 'detail-modal', 'modal-title',
+        'modal-tailor-btn', 'modal-outreach-btn', 'modal-tailor-btn-text', 'modal-applied-at',
+        'outreach-cache-badge', 'interview-cache-badge', 'interview-warning-banner',
+        'tailor-cache-badge', 'tab-panel-letter', 'tab-panel-cv', 'tab-panel-keywords',
+        'tab-panel-interview', 'tab-panel-outreach'
+    ]) {
+        el(id)
+    }
+    app.document.querySelector = () => null
+    app.document.activeElement = null
+    app.document.body = { style: {} }
+    let aiCalls = 0
+    app.fetch = async (url) => { aiCalls++; throw new Error('unexpected fetch: ' + url) }
+    app.API.tailorJob = async () => { aiCalls++ }
+    app.API.interviewPrep = async () => { aiCalls++ }
+    app.API.coldOutreach = async () => { aiCalls++ }
+
+    const item = { ...job('ow1'), own_words: true, match_score: 8.5, url: 'https://example.org/job' }
+    app.STATE.rawJobs = [item]
+    app.openDetailModal('ow1')
+    assert.equal(app.document.getElementById('modal-tailor-btn').disabled, true)
+    assert.equal(app.document.getElementById('modal-outreach-btn').disabled, true)
+    assert.equal(app.document.getElementById('modal-tailor-btn-text').textContent, 'Kendi ifadelerinle yaz')
+    assert.equal(aiCalls, 0)
+})
+
+test('queueJobs due excludes skipped and rejected jobs', () => {
+    const app = dashboard()
+    const rows = [
+        { ...job('applied'), status: 'applied', follow_up_at: '2027-01-01' },
+        { ...job('new'), status: 'new', follow_up_at: '2026-12-30' },
+        { ...job('skipped'), status: 'skipped', follow_up_at: '2026-12-20' },
+        { ...job('rejected'), status: 'rejected', follow_up_at: '2026-12-25' },
+        { ...job('future'), status: 'applied', follow_up_at: '2027-01-05' },
+    ]
+    const dueIds = Array.from(app.queueJobs(rows, 'due', '2027-01-01'), j => j.id)
+    assert.deepEqual(dueIds, ['applied', 'new'])
 })

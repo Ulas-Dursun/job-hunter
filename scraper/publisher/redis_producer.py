@@ -72,7 +72,9 @@ class RedisProducer:
         fields = job.to_redis_fields()
         # Worker geçici hata durumunda tam bu anahtarı serbest bırakır.
         if job.description.strip():
-            fields["dedup_hash"] += ":" + fields["content_hash"]
+            # URL revizyon anahtarı mevcut taramalarda geçerli kalsın.
+            # Farklı siteler arasında ise Markdown biçimi göz ardı edilir.
+            fields["dedup_hash"] += ":" + job.content_hash(normalize_markup=False)
         duplicate, written = self._is_duplicate(job, fields["dedup_hash"], fields["content_hash"])
         if duplicate:
             logger.debug("duplicate skipped: %s — %s", job.company, job.title)

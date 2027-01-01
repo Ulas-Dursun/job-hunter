@@ -23,6 +23,12 @@ class TestFilters(unittest.TestCase):
                   "Early Stage Startup - Backend Engineer", "Seed Stage AI Engineer", "Multi-Stage Pipeline Engineer"]:
             self.assertTrue(is_tech_title(t, "Python SQL"), t)
 
+    def test_entry_automation_roles(self):
+        for role in ("SDET", "Software Engineer in Test", "Software Development Engineer in Test",
+                     "Engineer in Test", "Test Automation Engineer"):
+            self.assertTrue(is_tech_title("Junior " + role))
+        self.assertFalse(is_tech_title("Senior SDET"))
+
     def test_rejects_corporate_noise(self):
         for t in ["Operational Risk Analyst", "FinCrime Analyst", "Deal Intelligence Analyst",
                   "Product Cost Analyst", "Offre de stage: Software Developer", "Stagiaire Software Developer",
@@ -122,12 +128,8 @@ class TestFilters(unittest.TestCase):
             "Manual QA Engineer",
             "QA Analyst",
             "Manual Test Engineer",
-            "SDET",
             "Quality Assurance Engineer",
             "AI Speech Tester",
-            "Software Engineer in Test",
-            "Software Development Engineer in Test",
-            "Engineer in Test",
             "Business Development Representative",
             "Sales Development Representative",
             "Business Development Associate",
@@ -271,6 +273,60 @@ class TestFilters(unittest.TestCase):
         self.assertTrue(is_allowed_location("Bruxelles"))
         self.assertTrue(is_allowed_location("İstanbul"))
         self.assertTrue(is_allowed_location("İSTANBUL"))
+
+    def test_us_cities_states_and_empty_location_rejected(self):
+        us_only = [
+            "Houston, TX",
+            "Raleigh, NC",
+            "Dallas, TX",
+            "Atlanta, GA",
+            "Denver, CO",
+            "Miami, FL",
+            "Philadelphia, PA",
+            "Phoenix, AZ",
+            "Minneapolis, MN",
+            "Detroit, MI",
+            "Columbus, OH",
+            "Newark, NJ",
+            "New Jersey",
+            "Chicago, IL",
+            "Boston, MA",
+            "Cambridge, MA",
+            "Dublin, OH",
+            "Athens, GA",
+            "Arlington, VA",
+            "United States",
+            "Remote - US",
+            "San Francisco, CA",
+            "San Francisco; London",
+        ]
+        for loc in us_only:
+            self.assertFalse(is_allowed_location(loc), f"expected disallowed in ATS: {loc}")
+            self.assertFalse(is_target_location(loc), f"expected disallowed in filters: {loc}")
+
+        # Açıklaması EU/TR sinyali içermeyen boş lokasyon reddedilmeli
+        self.assertFalse(is_allowed_location(""))
+        self.assertFalse(is_allowed_location("", description="Join our fast-growing team in the US."))
+        self.assertTrue(is_allowed_location("", description="This role is based in Berlin, Germany."))
+        self.assertTrue(is_allowed_location("", description="Remote across Europe with flexible hours."))
+        # Avrupa şehirleri ve Remote - US / EU korunmalı
+        self.assertTrue(is_allowed_location("Cambridge, UK"))
+        self.assertTrue(is_allowed_location("Dublin, Ireland"))
+        self.assertTrue(is_allowed_location("Remote - US / EU"))
+
+    def test_sdet_and_test_automation_roles_accepted(self):
+        for role in (
+            "SDET",
+            "Test Automation Engineer",
+            "Software Test Engineer",
+            "QA Engineer",
+            "Test Engineer",
+        ):
+            self.assertFalse(is_rejected_title(role), f"unexpected rejection: {role}")
+            self.assertTrue(is_tech_title(role, "Python pytest Selenium"), f"expected pass: {role}")
+        # Manuel QA ve kalite güvence analisti hâlâ elenmeli
+        for manual in ("Manual QA Engineer", "QA Analyst", "Manual Test Engineer", "Quality Assurance Engineer"):
+            self.assertTrue(is_rejected_title(manual), f"expected rejection: {manual}")
 
 
 if __name__ == "__main__":

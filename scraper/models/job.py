@@ -19,8 +19,26 @@ _ELIGIBILITY = re.compile(
     r"sponsor|work (?:authori[sz]ation|permit)|right to work|authori[sz]ed to work|"
     r"citizenship|çalışma izni|vatandaşlık|\d+\s*\+?\s*(?:years?|yrs?|yıl)|"
     r"french|dutch|german|fransızca|almanca|deadline|start date|başlangıç tarihi|"
+    r"enroll(?:ed|ment)|current(?:ly)? (?:studying|student)|master['’]?s degree|ph\.?d\.?|"
     r"AI.generated|own words|use of AI|generative AI", re.I,
 )
+
+
+# Başvuru tarihi ve adayın kendi ifadeleriyle yazma şartı uzun ilanlarda öncelikli.
+_CRITICAL = re.compile(
+    r"closing date|deadline|apply (?:by|before)|applications? (?:close|until)|son başvuru|"
+    r"own words|(?:use of|use|using|without) (?:any )?(?:generative )?(?:AI\b|chatgpt)|AI.generated", re.I,
+)
+
+
+def _clean_markdown(text: str) -> str:
+    # Markdown ayraçlarını temizle, C++, C#, .NET ve deneyim aralıklarını sakla.
+    text = re.sub(r"\\([.+#*()\-])", r"\1", text)
+    text = re.sub(r"(?m)^[ \t]*(?:-{3,}|={3,}|\*{3,})[ \t]*\r?$", "", text)
+    text = re.sub(r"(?m)^[ \t]*[-*•][ \t]+", "", text)
+    text = re.sub(r"\*\*([^\n*]+)\*\*", r"\1", text)
+    text = re.sub(r"(?<=\S)\s+:", ":", text)
+    return re.sub(r"(?<=\s)(?:--|–|—)(?=\s)", "-", text)
 
 
 @dataclass
@@ -71,17 +89,18 @@ class Job:
 
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
-    def content_hash(self) -> str:
+    def content_hash(self, *, normalize_markup: bool = True) -> str:
         """
         Çapraz-site duplicate tespiti: aynı ilan LinkedIn ve Indeed'de farklı URL ile gelir.
         Aynı şirket, başlık ve şehirde farklı roller olabilir. Tam açıklamayı kesmeden karşılaştır.
         """
         def norm(s: str) -> str:
             s = re.sub(r"\((?:[mfwdx]\s*/\s*){1,3}[mfwdx]\)", " ", (s or "").lower())
-            return re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).strip()
+            return re.sub(r"[^\w+#.]+", " ", s, flags=re.UNICODE).strip()
 
         city = norm((self.location or "").split(",")[0])
-        description = " ".join((self.description or "").lower().split())
+        raw = self.description or ""
+        description = " ".join((_clean_markdown(raw) if normalize_markup else raw).lower().split())
         if not description:
             # Açıklama yoksa yalnızca güvenilir URL/ID ile tekilleştir.
             return self.dedup_hash()
@@ -101,31 +120,27 @@ class Job:
         if tail <= 0:
             return text[:max_len]
         marker = "\n...\n"
-        pieces: list[str] = []
-        # Aktarılan metnin ortasından en fazla 1000 karakter. Pencere uçlarını
-        # birleştirerek komşu koşulların tekrarını ve yapay cümleleri önle.
-        if not _ELIGIBILITY.search(text, max(0, head - 100), len(text)-tail+100):
+        # Ortadaki kritik cümleleri önce seç, sonra orijinal sırada birleştir.
+        middle = (max(0, head - 100), len(text) - tail + 100)
+        if not any(pattern.search(text, *middle) for pattern in (_CRITICAL, _ELIGIBILITY)):
             return f"{text[:head]}{marker}{text[-tail:]}"
-        # Önce en eski ve son bölüm için sabit yer ayır, açılan aralığı yeniden tara.
-        prefix = min(head, 1150)
-        suffix = min(tail, 1750)
-        budget = max_len - prefix - suffix - 2 * len(marker)
-        end = prefix
-        for match in _ELIGIBILITY.finditer(text):
-            if match.end() < prefix-80 or match.start() > len(text)-suffix+80:
-                continue
-            left, right = max(end, match.start()-80), min(len(text)-suffix, match.end()+100)
-            if right <= left:
-                continue
-            section = text[left:right]
-            if left > end:
-                section = marker + section
-            if len(section) > budget:
-                break
-            pieces.append(section)
-            end = right
-            budget -= len(section)
-        return text[:prefix] + "".join(pieces) + (marker if end < len(text)-suffix else "") + text[-suffix:]
+        prefix, suffix = min(head, 1150), min(tail, 1750)
+        spans = [(0, prefix), (len(text) - suffix, len(text))]
+        for pattern in (_CRITICAL, _ELIGIBILITY):
+            for match in pattern.finditer(text, prefix - 80, len(text) - suffix + 80):
+                window = (max(0, match.start() - 80), min(len(text), match.end() + 100))
+                if any(a <= window[0] and window[1] <= b for a, b in spans):
+                    continue
+                merged = []
+                for a, b in sorted([*spans, window]):
+                    if merged and a <= merged[-1][1]:
+                        merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                    else:
+                        merged.append((a, b))
+                size = sum(b-a for a, b in merged) + (len(merged)-1) * len(marker)
+                if size <= max_len:
+                    spans = merged
+        return marker.join(text[a:b] for a, b in spans)
 
     def to_redis_fields(self) -> dict[str, str]:
         """

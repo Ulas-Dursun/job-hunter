@@ -202,7 +202,7 @@
             .jh .j-tools select{max-width:43%}
             .jh .j-layout{grid-template-columns:minmax(0,1fr)}
             .jh .j-sidebar{padding:10px 13px}
-            .jh .j-actions .j-btn{padding:0 6px}
+            .jh .j-actions .j-btn{padding:0 6px;min-height:40px}
             .jh .j-actions .j-icon{display:none}
             .jh .j-facet{height:36px}
             .jh #detail-modal{padding:8px}
@@ -244,7 +244,7 @@
                         <div class="j-row">Başvuru önerisi <b id="nav-apply">0</b></div>
                         <div class="j-row">İzleme önerisi <b id="nav-watch">0</b></div>
                         <div class="j-row">Ortalama skor <b id="nav-avg">0</b></div>
-                        <button onclick="document.getElementById('job-menu').open=false;openClearModal()">Tüm ilanları temizle</button>
+                        <button onclick="document.getElementById('job-menu').open=false;openClearModal()">Takipsiz yeni ilanları temizle</button>
                     </div>
                 </details>
             </div>
@@ -262,6 +262,35 @@
                 </select>
             </div>
         </div>
+        <div class="j-flex mb-4 flex-wrap" id="queues">
+            <select id="queue" class="j-select" aria-label="Çalışma listesi" onchange="setQueue(this.value)">
+                <option value="">Keşfet</option>
+                <option value="daily">Günlük kısa liste · 10</option>
+                <option value="review">Kontrol gerekenler</option>
+                <option value="deadline">7 gün içinde kapananlar</option>
+                <option value="due">Takip zamanı gelenler</option>
+                <option value="manual">Manuel kayıtlar</option>
+                <option value="closed">Kapananlar</option>
+                <option value="all">Tüm ilanlar</option>
+            </select>
+            <button class="j-btn j-primary" onclick="document.getElementById('manual').showModal()">+ İlan ekle</button>
+        </div>
+        <dialog id="manual" aria-labelledby="manual-title" class="m-auto rounded-2xl bg-dark-card text-dark-text p-6 w-full max-w-md backdrop:bg-black/70">
+            <form onsubmit="event.preventDefault();addManual(this)" class="grid gap-3">
+                <h2 id="manual-title" class="text-lg font-bold">Manuel ilan ekle</h2>
+                <p class="text-xs">İlan puanlanmadan kaydedilir. AI çağrısı yapılmaz.</p>
+                <label>Pozisyon<input class="j-field w-full" name="title" required maxlength="255" autofocus></label>
+                <label>Şirket<input class="j-field w-full" name="company" required maxlength="255"></label>
+                <label>İlan bağlantısı<input class="j-field w-full" name="url" type="url" placeholder="https://" required maxlength="2048"></label>
+                <label>Konum (isteğe bağlı)<input class="j-field w-full" name="location" maxlength="255"></label>
+                <label>Açıklama (isteğe bağlı)<textarea class="w-full rounded-lg bg-dark-surface p-2" name="description" rows="4" maxlength="12000"></textarea></label>
+                <p id="manual-error" role="alert" class="text-sm text-amber-300"></p>
+                <div class="j-flex justify-end">
+                    <button type="button" class="j-btn" onclick="this.closest('dialog').close()">Vazgeç</button>
+                    <button type="submit" class="j-btn j-primary">Kaydet</button>
+                </div>
+            </form>
+        </dialog>
         <div class="j-layout">
             <aside class="j-sidebar">
                 <details id="job-filters" open>
@@ -371,7 +400,7 @@
                 </div>
             </div>
 
-            <div class="overflow-x-auto pb-2">
+            <div class="overflow-x-auto pb-2" style="scroll-snap-type: x proximity;">
                 <div class="flex gap-4 min-w-[1300px] items-start" id="kanban-columns">
                     <!-- Dynamic Columns & Cards Rendered by JS -->
                 </div>
@@ -416,6 +445,13 @@
             <!-- Modal Body (Scrollable) -->
             <div class="p-6 overflow-y-auto space-y-6 text-xs text-dark-text leading-relaxed">
                 
+                <section class="space-y-2">
+                    <div id="posting-info" aria-live="polite"></div>
+                    <div class="j-flex flex-wrap">
+                        <button class="j-btn" id="ats-check" onclick="checkPosting(false)">ATS ile kontrol et</button>
+                        <button class="j-btn" id="manual-check" onclick="checkPosting(true)">Açık olduğunu doğruladım</button>
+                    </div>
+                </section>
                 <!-- AI Evaluation Breakdown -->
                 <div class="p-4 rounded-xl bg-dark-card border border-dark-border space-y-3">
                     <div class="flex items-center gap-2 font-semibold text-dark-textHeading text-sm">
@@ -613,6 +649,7 @@
                         <div>
                             <div class="font-semibold text-purple-400 text-[11px] mb-1 flex items-center gap-1"> Mülakat & Teknik Odak Özeti (Role Focus)
                             </div>
+                            <p class="text-amber-300" id="interview-warnings"></p>
                             <div id="interview-role-focus" class="p-3 rounded-lg bg-purple-500/10 border border-purple-500/30 text-xs text-slate-200 leading-relaxed"></div>
                         </div>
 
@@ -767,12 +804,12 @@
                 <svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></svg>
             </div>
             <div class="text-center space-y-1">
-                <h3 id="clear-title" class="text-base font-bold text-dark-textHeading">Tüm ilanlar silinsin mi?</h3>
-                <p id="clear-warning" class="text-xs text-dark-textMuted">Veritabanındaki tüm ilanlar kalıcı olarak silinecektir. Bu işlem geri alınamaz.</p>
+                <h3 id="clear-title" class="text-base font-bold text-dark-textHeading">Takipsiz yeni ilanlar silinsin mi?</h3>
+                <p id="clear-warning" class="text-xs text-dark-textMuted">Tüm filtrelerin dışında kalanlar dahil, işlem görmemiş yeni ilanlar silinir. Manuel kayıtlar, notlar, taslaklar ve takip kayıtları korunur. Bu işlem geri alınamaz.</p>
             </div>
             <div class="flex items-center justify-center gap-3 pt-2">
                 <button onclick="closeClearModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-dark-card border border-dark-border text-dark-text hover:text-white transition">Vazgeç</button>
-                <button onclick="executeClearAll()" class="px-5 py-2 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white transition shadow-lg shadow-rose-500/20">Evet, Hepsini Temizle</button>
+                <button onclick="executeClearAll()" class="px-5 py-2 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white transition shadow-lg shadow-rose-500/20">Evet, Takipsizleri Sil</button>
             </div>
         </div>
     </div>
@@ -785,6 +822,6 @@
     <!-- ═════════════════════════════════════════════════════════════════════
          FRONTEND JAVASCRIPT LOGIC
     ═════════════════════════════════════════════════════════════════════ -->
-    <script src="app.js?v=3"></script>
+    <script src="app.js?v=4"></script>
 </body>
 </html>

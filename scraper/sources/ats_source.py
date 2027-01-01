@@ -17,6 +17,8 @@ from scraper.models.job import Job
 from scraper.sources.base import BaseSource
 from scraper.sources.filters import (
     NON_TARGET_REMOTE_INDICATORS,
+    REMOTE_ONLY_INDICATORS,
+    has_us_state_abbr,
     has_word,
     is_target_location,
     is_tech_title,
@@ -35,8 +37,11 @@ SR_MAX_POSTINGS = 500
 DISALLOWED_REGIONS = {
     "united states", "usa", "u.s.", "san francisco", "new york", "chicago",
     "seattle", "austin", "boston", "los angeles", "california", "texas",
-    "denver", "atlanta", "washington", "virginia", "florida", "miami",
-    "delaware", "wilmington", "dover", "newfoundland", "st. john's",
+    "houston", "raleigh", "dallas", "atlanta", "denver", "miami",
+    "philadelphia", "phoenix", "minneapolis", "detroit",
+    "ohio", "new jersey", "illinois", "massachusetts", "virginia",
+    "north carolina", "georgia", "florida", "pennsylvania", "colorado",
+    "washington", "delaware", "wilmington", "dover", "newfoundland", "st. john's",
     "singapore", "australia", "sydney", "melbourne", "japan", "tokyo",
     "india", "bengaluru", "bangalore", "mumbai", "hyderabad", "pune",
     "brazil", "são paulo", "sao paulo", "sao jose dos campos",
@@ -88,33 +93,64 @@ def clean_html(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n")).strip()
 
 
-def is_allowed_location(loc: str, country_code: str = "") -> bool:
-    """Yalnızca Türkiye, Avrupa (Brüksel, Amsterdam, Berlin, Londra vb.) ve EMEA Remote lokasyonları kabul eder."""
-    if not loc:
+_MULTI_REGION_EU_INDICATORS = ("emea", "europe", "european union", "eu", "uk", "united kingdom")
+
+
+def _has_desc_eu_tr_signal(description: str) -> bool:
+    """Boş lokasyonlu ilanlarda açıklamada açık EU/TR veya Remote-Avrupa sinyali arar."""
+    if not description:
+        return False
+    desc_lower = normalize_text(description)
+    if any(has_word(desc_lower, ind) for ind in EU_TR_INDICATORS if ind not in ("eu", "uk")):
         return True
-    loc_lower = normalize_text(loc)
+    return bool(re.search(
+        r"\bremote\b.{0,20}\b(?:eu|uk|europe|emea)\b|\b(?:eu|uk|europe|emea)\b.{0,20}\bremote\b",
+        desc_lower,
+    ))
+
+
+def is_allowed_location(loc: str, country_code: str = "", description: str = "") -> bool:
+    """Yalnızca Türkiye, Avrupa (Brüksel, Amsterdam, Berlin, Londra vb.) ve EMEA Remote lokasyonları kabul eder."""
     explicit_cc = country_code.strip().lower()
+    if not loc or not loc.strip():
+        if explicit_cc in ALLOWED_EU_COUNTRY_CODES:
+            return True
+        return _has_desc_eu_tr_signal(description)
+
+    loc_lower = normalize_text(loc)
     inferred_cc = ""
     if not explicit_cc:
         m = re.search(r"(?:^|,\s*)([a-z]{2})$", loc_lower.strip())
         if m:
             inferred_cc = m.group(1)
 
-    # Açık EU/TR lokasyon göstergeleri (örn. "Remote - US / EU", "Brussels", "Maastricht", "İstanbul")
-    # veya SmartRecruiters tarafından doğrudan verilen ISO ülke kodu filters.py önceliğiyle aynı şekilde önce kabul edilir.
-    has_eu_tr = (
-        any(has_word(loc_lower, ind) for ind in EU_TR_INDICATORS)
-        or (explicit_cc in ALLOWED_EU_COUNTRY_CODES)
-    )
-    if has_eu_tr:
+    # SmartRecruiters tarafından doğrudan verilen ISO ülke kodu önce kabul edilir.
+    if explicit_cc in ALLOWED_EU_COUNTRY_CODES:
         return True
 
-    # US eyalet/şehir ve hedef dışı bölge kontrolü, metinden çıkarılan 2 harfli koda (örn. "Wilmington, DE") göre önce çalışır.
+    has_remote = any(has_word(loc_lower, ind) for ind in REMOTE_ONLY_INDICATORS)
+    has_us_abbr = has_us_state_abbr(loc_lower)
+    has_multi_eu = any(has_word(loc_lower, ind) for ind in _MULTI_REGION_EU_INDICATORS)
+
+    # US eyalet/şehir ve hedef dışı bölge kontrolü, metinden çıkarılan 2 harfli koda (örn. "Wilmington, DE")
+    # ve şehir adı çakışmalarına (örn. "Cambridge, MA", "Dublin, OH") göre önce çalışır.
     has_disallowed = (
         any(has_word(loc_lower, dis) for dis in DISALLOWED_REGIONS)
         or any(has_word(loc_lower, ind) for ind in NON_TARGET_REMOTE_INDICATORS)
+        or has_us_abbr
         or has_word(loc_lower, "us")
     )
+    if has_us_abbr and not (has_remote and has_multi_eu):
+        return False
+
+    # Açık EU/TR lokasyon göstergeleri (örn. "Remote - US / EU", "Brussels", "Maastricht", "İstanbul");
+    # çok bölgeli ama remote olmayan karma ofisler (örn. "San Francisco; London") reddedilir.
+    has_eu_tr = any(has_word(loc_lower, ind) for ind in EU_TR_INDICATORS)
+    if has_eu_tr:
+        if has_disallowed and not has_remote:
+            return False
+        return True
+
     if has_disallowed:
         return False
 
@@ -122,7 +158,7 @@ def is_allowed_location(loc: str, country_code: str = "") -> bool:
         if inferred_cc in _AMBIGUOUS_TRAILING_COUNTRY_CODES:
             # ", DE" tek başına bir US Delaware şehri olabilir (örn. "Dover, DE");
             # yalnızca yalın "DE" veya Remote bağlamında Almanya kabul edilir (Alman şehirleri zaten EU_TR_INDICATORS'ta).
-            if loc_lower.strip() == inferred_cc or has_word(loc_lower, "remote"):
+            if loc_lower.strip() == inferred_cc or has_remote:
                 return True
         else:
             return True
@@ -138,6 +174,8 @@ class ATSSource(BaseSource):
     def __init__(self, cfg: dict):
         super().__init__(name="ats")
         self.cfg = cfg
+        self.attempted = self.errors = 0
+        self._board_error = False
         self.session = requests.Session()
         self.session.headers.update({
             "User-Agent": "JobHunter-ATS-Collector/1.0",
@@ -147,41 +185,19 @@ class ATSSource(BaseSource):
     def fetch(self, keywords: list[str], location: str) -> list[Job]:
         jobs: list[Job] = []
 
-        # ── 1. Greenhouse ─────────────────────────────────────────────────────
-        greenhouse_boards = self.cfg.get("greenhouse", [])
-        for board in greenhouse_boards:
-            name = board.get("name", "Unknown")
-            board_slug = board.get("token")
-            if not board_slug:
-                continue
-            jobs.extend(self._fetch_greenhouse(name, board_slug))
-
-        # ── 2. Lever ──────────────────────────────────────────────────────────
-        lever_companies = self.cfg.get("lever", [])
-        for comp in lever_companies:
-            name = comp.get("name", "Unknown")
-            slug = comp.get("slug")
-            if not slug:
-                continue
-            jobs.extend(self._fetch_lever(name, slug))
-
-        # ── 3. SmartRecruiters ────────────────────────────────────────────────
-        smart_companies = self.cfg.get("smartrecruiters", [])
-        for comp in smart_companies:
-            name = comp.get("name", "Unknown")
-            comp_id = comp.get("company_id")
-            if not comp_id:
-                continue
-            jobs.extend(self._fetch_smartrecruiters(name, comp_id))
-
-        # ── 4. Ashby ──────────────────────────────────────────────────────────
-        ashby_companies = self.cfg.get("ashby", [])
-        for comp in ashby_companies:
-            name = comp.get("name", "Unknown")
-            slug = comp.get("slug")
-            if not slug:
-                continue
-            jobs.extend(self._fetch_ashby(name, slug))
+        self.attempted = self.errors = 0
+        for provider, key, fetch_board in (
+            ("greenhouse", "token", self._fetch_greenhouse),
+            ("lever", "slug", self._fetch_lever),
+            ("smartrecruiters", "company_id", self._fetch_smartrecruiters),
+            ("ashby", "slug", self._fetch_ashby),
+        ):
+            for board in self.cfg.get(provider, []):
+                self.attempted += 1
+                self._board_error = not board.get(key)
+                if not self._board_error:
+                    jobs.extend(fetch_board(board.get("name", "Unknown"), board[key]))
+                self.errors += int(self._board_error)
 
         logger.info("ats source fetched total %d jobs across configured boards", len(jobs))
         return jobs
@@ -192,10 +208,11 @@ class ATSSource(BaseSource):
         try:
             r = self.session.get(url, timeout=12)
             if r.status_code != 200:
+                self._board_error = True
                 logger.warning("greenhouse board %s returned status %d", token, r.status_code)
                 return jobs
             data = r.json()
-            for item in data.get("jobs", []):
+            for item in data["jobs"]:
                 title = item.get("title", "").strip()
                 ext_id = str(item.get("id", ""))
                 job_url = item.get("absolute_url", "")
@@ -208,7 +225,7 @@ class ATSSource(BaseSource):
                     continue
                 if not is_tech_title(title, desc):
                     continue
-                if not is_allowed_location(loc):
+                if not is_allowed_location(loc, description=desc):
                     continue
 
                 jobs.append(Job(
@@ -223,6 +240,7 @@ class ATSSource(BaseSource):
                 ))
             logger.info("greenhouse %s (%s): %d jobs found", company_name, token, len(jobs))
         except Exception as e:
+            self._board_error = True
             logger.error("greenhouse fetch error for %s (%s): %s", company_name, token, e)
         return jobs
 
@@ -232,10 +250,12 @@ class ATSSource(BaseSource):
         try:
             r = self.session.get(url, timeout=12)
             if r.status_code != 200:
+                self._board_error = True
                 logger.warning("lever slug %s returned status %d", slug, r.status_code)
                 return jobs
             data = r.json()
             if not isinstance(data, list):
+                self._board_error = True
                 return jobs
             for item in data:
                 title = item.get("text", "").strip()
@@ -243,14 +263,19 @@ class ATSSource(BaseSource):
                 job_url = item.get("hostedUrl", "")
                 categories = item.get("categories", {})
                 loc = categories.get("location", "") if isinstance(categories, dict) else ""
-                desc = clean_html(item.get("descriptionPlain") or item.get("description", ""))
+                # Lever, zorunlu yetkinlikleri ve son tarihi ayrı alanlarda döndürebilir.
+                sections = [item.get("descriptionPlain") or item.get("description", "")]
+                for block in item.get("lists") or []:
+                    sections.extend([block.get("text"), block.get("content")])
+                sections.append(item.get("additionalPlain") or item.get("additional"))
+                desc = "\n".join(clean_html(part) for part in sections if part)
                 posted_at = item.get("createdAt")
 
                 if not title or not job_url:
                     continue
                 if not is_tech_title(title, desc):
                     continue
-                if not is_allowed_location(loc):
+                if not is_allowed_location(loc, description=desc):
                     continue
 
                 jobs.append(Job(
@@ -265,6 +290,7 @@ class ATSSource(BaseSource):
                 ))
             logger.info("lever %s (%s): %d jobs found", company_name, slug, len(jobs))
         except Exception as e:
+            self._board_error = True
             logger.error("lever fetch error for %s (%s): %s", company_name, slug, e)
         return jobs
 
@@ -283,10 +309,11 @@ class ATSSource(BaseSource):
             while offset < SR_MAX_POSTINGS:
                 r = self.session.get(base, params={"limit": SR_PAGE_SIZE, "offset": offset}, timeout=12)
                 if r.status_code != 200:
+                    self._board_error = True
                     logger.warning("smartrecruiters %s returned status %d", company_id, r.status_code)
                     break
                 data = r.json()
-                page = data.get("content", [])
+                page = data["content"]
                 items.extend(page)
                 offset += SR_PAGE_SIZE
                 if not page or offset >= int(data.get("totalFound", 0)):
@@ -313,6 +340,9 @@ class ATSSource(BaseSource):
                     continue
 
                 desc = self._sr_description(base, ext_id)
+                if not desc:
+                    self._board_error = True
+                    continue
                 if not is_tech_title(title, desc):
                     continue
 
@@ -328,6 +358,7 @@ class ATSSource(BaseSource):
                 ))
             logger.info("smartrecruiters %s (%s): %d jobs found", company_name, company_id, len(jobs))
         except Exception as e:
+            self._board_error = True
             logger.error("smartrecruiters fetch error for %s (%s): %s", company_name, company_id, e)
         return jobs
 
@@ -355,12 +386,11 @@ class ATSSource(BaseSource):
         try:
             r = self.session.get(url, timeout=12)
             if r.status_code != 200:
+                self._board_error = True
                 logger.warning("ashby slug %s returned status %d", slug, r.status_code)
                 return jobs
             data = r.json()
-            if not isinstance(data, dict):
-                return jobs
-            for item in data.get("jobs", []):
+            for item in data["jobs"]:
                 if item.get("isListed") is False:
                     continue
                 title = (item.get("title") or "").strip()
@@ -378,7 +408,7 @@ class ATSSource(BaseSource):
                     continue
                 if not is_tech_title(title, desc):
                     continue
-                if not is_allowed_location(loc):
+                if not is_allowed_location(loc, description=desc):
                     continue
 
                 jobs.append(Job(

@@ -108,6 +108,8 @@ class JobSpySource(BaseSource):
         self._country_indeed = source_config.get("country_indeed", "Turkey")
         self._locations = source_config.get("locations", [])
         self._secondary_keywords_limit = source_config.get("secondary_keywords_limit", 3)
+        self._rotation = source_config.get("rotation_keywords") or []
+        self.attempted = self.errors = 0
         self._sites = list(source_config.get("sites", ["linkedin", "indeed"]))
         self._cb_threshold = max(1, int(source_config.get("circuit_breaker_threshold", 3)))
         self._cb_cooldown_seconds = float(source_config.get("circuit_breaker_cooldown_seconds", 900.0))
@@ -157,6 +159,31 @@ class JobSpySource(BaseSource):
 
     def _search_terms(self, keywords: list[str], location: str) -> list[str]:
         limit = self._secondary_keywords_limit
+        if self._rotation and keywords:
+            is_tr = resolve_indeed_country(location, self._country_indeed) == "Turkey"
+            def local_only(term: str) -> bool:
+                return any(marker in normalize_text(term) for marker in _TR_ONLY_KEYWORD_MARKERS)
+
+            # Türkçe aramalar Avrupa sorgu bütçesini tüketmesin.
+            terms = list(dict.fromkeys(k for k in keywords if is_tr or not local_only(k)))
+            budget = len(terms) if limit <= 0 or self._is_primary_location(location) else min(limit, len(terms))
+            if not budget:
+                return []
+            primary = ("graduate software engineer", "backend engineer", "junior software engineer",
+                       "cloud engineer", "software engineer", "data engineer")
+            fixed = [k for k in terms if is_tr and local_only(k)]
+            fixed.extend(k for role in primary for k in terms if normalize_text(k) == role)
+            # Küçük bütçede de en az bir döner sorgu tut. Tek sorguda graduate öncelikli.
+            fixed = fixed[:max(1, budget // 2)]
+            pool = list(dict.fromkeys(k for k in [*terms, *self._rotation]
+                                      if k not in fixed and (is_tr or not local_only(k))))
+            if not pool:
+                return fixed
+            slots = min(budget - len(fixed), len(pool))
+            # --once her gün yeni süreç açtığından seçim UTC gününe göre değişir.
+            start = int(time.time() // 86400) * slots % len(pool)
+            return fixed + (pool[start:] + pool[:start])[:slots]
+
         if limit <= 0 or self._is_primary_location(location) or len(keywords) <= limit:
             return keywords
         # Kullanıcının tanımladığı aramaları yeniden sırala, istek sayısını artırma.
@@ -173,6 +200,7 @@ class JobSpySource(BaseSource):
         location: str,
         on_batch: Optional[Callable[[list[Job]], None]] = None,
     ) -> list[Job]:
+        self.attempted = self.errors = 0
         all_jobs: list[Job] = []
         raw_locations = self._locations if self._locations else [location]
         # Türkiye lokasyonlarını en sona sırala: önce Brüksel/Benelüks/AB taransın
@@ -210,12 +238,16 @@ class JobSpySource(BaseSource):
                         keyword, loc, len(jobs),
                     )
                 except Exception as exc:
+                    self.attempted += 1
+                    self.errors += 1
                     logger.error(
                         "jobspy error  keyword=%r  location=%r  error=%s",
                         keyword, loc, exc,
                     )
                 time.sleep(random.uniform(3.0, 5.0))
 
+        if not self.attempted and self._all_circuits_open():
+            raise RuntimeError("jobspy: all configured sites in cooldown")
         return all_jobs
 
     def _fetch_keyword(self, keyword: str, location: str) -> list[Job]:
@@ -227,6 +259,7 @@ class JobSpySource(BaseSource):
                 logger.debug("jobspy circuit open — skipping site=%s keyword=%r location=%r", site, keyword, location)
                 continue
 
+            self.attempted += 1
             try:
                 df = scrape_jobs(
                     site_name=[site],
@@ -239,6 +272,7 @@ class JobSpySource(BaseSource):
                     verbose=0,
                 )
             except Exception as exc:
+                self.errors += 1
                 logger.warning(
                     "scrape_jobs failed  site=%s  keyword=%r  location=%r  error=%s",
                     site, keyword, location, exc,

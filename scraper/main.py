@@ -43,7 +43,8 @@ def filter_sources_by_arg(sources: list, sources_arg: str) -> list:
     return [source for source in sources if source.name.lower() in selected]
 
 
-def _record_status(directory: Path, name: str, fetched: int, queued: int, failed: bool) -> None:
+def _record_status(directory: Path, name: str, fetched: int, queued: int, failed: bool,
+                   attempted: int = 0, errors: int = 0) -> None:
     """Kaynak başına son deneme. Boş liste alt servislerin sağlıklı olduğunu göstermez."""
     if name not in {"ats", "jobspy", "eurocontrol", "arbeitnow", "techcareer", "coderspace", "kariyer_net"}:
         return
@@ -53,6 +54,10 @@ def _record_status(directory: Path, name: str, fetched: int, queued: int, failed
         "queued": queued,
         "fetched": fetched,
     }
+    if attempted:
+        record.update(attempted=attempted, errors=errors)
+        if errors and not failed:
+            record["status"] = "failed" if errors == attempted and not fetched else "partial"
     tmp = None
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -128,7 +133,8 @@ def run_cycle(cfg: dict, sources: list, producer: RedisProducer, *, status_dir: 
         total_published += published
         total_skipped += skipped
         if status_dir is not None:
-            _record_status(status_dir, source.name, fetched, published, failed)
+            _record_status(status_dir, source.name, fetched, published, failed,
+                           getattr(source, "attempted", 0), getattr(source, "errors", 0))
 
     return total_published, total_skipped
 

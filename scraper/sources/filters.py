@@ -27,7 +27,7 @@ TECH_TITLE_KEYWORDS = [
     "artificial intelligence", "veri", "veri analisti", "veri bilimci",
     "iş zekası", "iş zekasi", "iş zekâsı", "iş zekâsi", "sistem analisti", "yapay zeka",
     "solutions engineer", "solution engineer", "support engineer", "forward deployed",
-    "integration", "automation",
+    "integration", "automation", "sdet",
 ]
 
 ENTRY_SIGNALS = [
@@ -66,7 +66,7 @@ REJECT_TITLE_KEYWORDS = [
     "ürün yöneticisi", "product manager", "project manager", "scrum master", "delivery manager",
     "intern", "internship", "stajyer", "stajyeri", "staj", "stajı", "working student", "werkstudent",
     "praktikum", "praktikant", "praktikantin", "stagiair", "stagiaire", "offre de stage", "ausbildung",
-    "qa engineer", "test engineer", "ios developer", "android developer",
+    "ios developer", "android developer",
     # Mobile
     "ios engineer", "android engineer", "flutter", "react native", "mobile developer", "mobile engineer",
     # Non-SWE / Hardware / EE / RF / Aerospace-donanım
@@ -75,8 +75,7 @@ REJECT_TITLE_KEYWORDS = [
     "mechanical engineer", "hardware engineer",
     # Low-fit / CMS / ERP / Manual QA / Speech tester (_REJECT_RE tam kelime sınırı kullanır; "asap" etkilenmez)
     "shopify", "wordpress", "drupal", "magento", "salesforce", "servicenow", "abap", "sap",
-    "manual qa", "qa analyst", "manual test", "sdet", "quality assurance", "speech tester",
-    "software engineer in test", "software development engineer in test", "engineer in test",
+    "manual qa", "qa analyst", "manual test", "quality assurance", "speech tester",
     "business development representative", "sales development representative", "business development", "bdr", "sdr",
     "sales", "satış", "account executive", "account management", "account manager",
     "customer success", "customer support", "recruiter", "talent acquisition", "human resources",
@@ -191,34 +190,64 @@ NON_TARGET_REMOTE_INDICATORS = (
     "korea", "singapore", "philippines", "indonesia", "vietnam", "taiwan",
     "china", "hong kong", "south africa", "nigeria", "egypt",
     "san francisco", "new york", "seattle", "austin", "boston", "chicago",
-    "california", "texas", "toronto", "vancouver", "sydney", "melbourne",
+    "houston", "raleigh", "dallas", "atlanta", "denver", "miami",
+    "philadelphia", "phoenix", "minneapolis", "detroit",
+    "california", "texas", "ohio", "new jersey", "illinois", "massachusetts",
+    "virginia", "north carolina", "georgia", "florida", "pennsylvania",
+    "colorado", "delaware", "washington",
+    "toronto", "vancouver", "sydney", "melbourne",
     "tokyo", "bengaluru", "bangalore", "mumbai", "namer", "north america",
 )
+
+# Virgülle ayrılmış 2 harfli US eyalet kısaltmaları (örn. "Columbus, OH", "Cambridge, MA").
+# "DE" (Delaware vs Almanya) kasıtlı olarak dışarıda bırakılır; ats_source.py ayrı kontrol eder.
+_US_STATE_ABBR_RE = re.compile(
+    r",\s*(?:oh|nj|il|ma|va|nc|ga|fl|pa|co|tx|ca|ny|wa|az|mn|mi)(?![a-z0-9])"
+)
+
+_MULTI_REGION_EU_INDICATORS = ("emea", "europe", "european union", "eu", "uk", "united kingdom")
+
+
+def has_us_state_abbr(text: str) -> bool:
+    """Metinde virgülle ayrılmış 2 harfli US eyalet kısaltması varsa True döner."""
+    if not text:
+        return False
+    return _US_STATE_ABBR_RE.search(normalize_text(text)) is not None
 
 
 def is_target_location(location: str) -> bool:
     """
     Hedef coğrafya (Avrupa/EMEA/Türkiye) ve gerçek Global/EMEA Remote kontrolü.
-    Eğer lokasyon sadece 'remote' / 'home based' / 'anywhere' yüzünden eşleşecekse,
-    fakat metinde NON_TARGET_REMOTE_INDICATORS (veya 'us'/'americas') geçiyorsa ve
-    açık bir Avrupa/EMEA/Türkiye göstergesi yoksa False döner.
+    Eğer lokasyon sadece 'remote' / 'home based' / 'anywhere' yüzünden eşleşecekse
+    veya hedef dışı ABD/bölge sinyali içeriyorsa, açık ve uyumlu bir Avrupa/EMEA/Türkiye
+    göstergesi olmadıkça False döner.
     """
     if not location or not location.strip():
         return False
 
     loc_lower = normalize_text(location)
+    has_remote = any(has_word(loc_lower, ind) for ind in REMOTE_ONLY_INDICATORS)
+    has_us_abbr = has_us_state_abbr(loc_lower)
+    has_multi_eu = any(has_word(loc_lower, ind) for ind in _MULTI_REGION_EU_INDICATORS)
+    has_non_target = (
+        any(has_word(loc_lower, ind) for ind in NON_TARGET_REMOTE_INDICATORS)
+        or has_us_abbr
+        or has_word(loc_lower, "us")
+        or has_word(loc_lower, "americas")
+        or has_word(loc_lower, "namer")
+    )
+
+    # Şehir adı çakışmalarını (örn. "Cambridge, MA", "Dublin, OH", "Athens, GA") engelle
+    if has_us_abbr and not (has_remote and has_multi_eu):
+        return False
+
     has_geo_target = any(has_word(loc_lower, ind) for ind in _GEO_TARGET_INDICATORS)
     if has_geo_target:
+        if has_non_target and not has_remote:
+            return False
         return True
 
-    has_remote = any(has_word(loc_lower, ind) for ind in REMOTE_ONLY_INDICATORS)
     if has_remote:
-        has_non_target = (
-            any(has_word(loc_lower, ind) for ind in NON_TARGET_REMOTE_INDICATORS)
-            or has_word(loc_lower, "us")
-            or has_word(loc_lower, "americas")
-            or has_word(loc_lower, "namer")
-        )
         if has_non_target:
             return False
         return True

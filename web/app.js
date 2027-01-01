@@ -3,8 +3,7 @@ const STATE = {
     rawJobs: [],        // All jobs fetched from API
     filteredJobs: [],   // After applying client-side category/search filters
     stats: null,
-    feedStatus: 'new',
-    boardStatus: '',
+    queue: '',
     viewMode: 'feed',   // 'feed' | 'kanban'
     categories: [],
     companies: [], pinned: [], pinnedOnly: false,
@@ -116,7 +115,7 @@ const API = {
         body: JSON.stringify(payload)
     }, 'Takip bilgileri kaydedilemedi'),
     deleteJob: (id) => requestJSON(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'İlan silinemedi'),
-    clearAll: () => requestJSON('/api/jobs', { method: 'DELETE', headers: { 'X-Confirm': 'true' } }, 'Tüm ilanlar temizlenemedi'),
+    clearAll: () => requestJSON('/api/jobs', { method: 'DELETE', headers: { 'X-Confirm': 'true' } }, 'Takipsiz ilanlar temizlenemedi'),
     tailorJob: (id, force = false) => requestJSON(`/api/jobs/${encodeURIComponent(id)}/tailor${force ? '?refresh=true' : ''}`, {
         method: 'POST'
     }, 'İşlem başarısız'),
@@ -183,13 +182,18 @@ async function refreshSources() {
         if (version !== sourceRequest) return
         const rows = Array.isArray(payload.sources) ? payload.sources : []
         const details = document.getElementById('scan-status')
-        details.hidden = !rows.length
-        const names = {failed:'Hata', completed:'Tamamlandı', empty:'Sonuç yok'}
+        const samples = Array.isArray(payload.rejections) ? payload.rejections.slice(0,5) : []
+        details.hidden = !rows.length && !samples.length
+        const names = {partial:'Kısmi', failed:'Hata', completed:'Tamamlandı', empty:'Sonuç yok'}
         document.getElementById('scan-report').innerHTML = rows.map(item => {
             const time = parseValidDate(item.at)?.toLocaleString('tr-TR') || '—'
-            return `<div><strong>${escapeHtml(item.name)}</strong> · ${escapeHtml(time)} · ${names[item.status] || 'Bilinmiyor'} · ${Number(item.queued)||0} kuyrukta</div>`
+            return `<div><strong>${escapeHtml(item.name)}</strong> · ${escapeHtml(time)} · ${names[item.status] || 'Bilinmiyor'} · ${Number(item.queued)||0} kuyrukta · ${Number(item.attempted)||0} deneme · ${Number(item.errors)||0} hata</div>`
         }).join('')
-        const failures = rows.filter(r => r.status === 'failed').length
+        if (samples.length) {
+            document.getElementById('scan-report').innerHTML += '<strong>Son ön filtre retleri</strong>' +
+                samples.map(sample => '<div>' + escapeHtml(sample) + '</div>').join('')
+        }
+        const failures = rows.filter(r => ['failed','partial'].includes(r.status)).length
         document.getElementById('scan-label').textContent = 'Kaynaklar' + (failures ? ' · ' + failures + ' hata' : '')
     } catch (_) {
         if (version === sourceRequest) document.getElementById('scan-status').hidden = true
@@ -248,7 +252,7 @@ function recomputeStatsFromRawJobs() {
 
     STATE.stats = {
         ...(STATE.stats || {}),
-        total_jobs: scored.length,
+        total_jobs: STATE.rawJobs.length,
         apply_count: applyCount,
         watch_count: watchCount,
         skip_count: skipCount,
@@ -340,7 +344,7 @@ function toggleCompanyMode() {
 function applyRegionView(region) {
     clearTimeout(searchTimer)
     if (STATE.viewMode !== 'feed') setViewMode('feed')
-    Object.assign(STATE,{categories:[region], companies:[], pinnedOnly:false, action:'', status:'new', feedStatus:'new',
+    Object.assign(STATE,{categories:[region], companies:[], pinnedOnly:false, action:'', status:'new', queue:'',
         onlyRelevant:true, search:'', sort:'fresh_score', maxAgeHours:region === 'eu' ? '72' : '168'})
     document.getElementById('search-input').value = ''
     document.getElementById('company-query').value = ''
@@ -386,16 +390,19 @@ function updateSourceRecency() {
 
 function syncControls() {
     const board = STATE.viewMode === 'kanban'
-    const status = board ? STATE.feedStatus : STATE.status
+    const status = STATE.status
+    document.getElementById('queues').style.display = board ? 'none' : ''
+    document.getElementById('queue').value = STATE.queue
     const { categories, onlyRelevant, action, maxAgeHours, sort } = STATE
     try {
-        localStorage.setItem(preferenceKey, JSON.stringify({ categories, onlyRelevant, action, status, maxAgeHours, sort, companies: STATE.companies, pinned: STATE.pinned, pinnedOnly: STATE.pinnedOnly }))
+        if (!board && !STATE.queue) localStorage.setItem(preferenceKey, JSON.stringify({ categories, onlyRelevant, action, status, maxAgeHours, sort, companies: STATE.companies, pinned: STATE.pinned, pinnedOnly: STATE.pinnedOnly }))
     } catch { /* Keep the filters usable for this session. */ }
     for (const [key, id] of Object.entries(selectIds)) document.getElementById(id).value = STATE[key]
     document.getElementById('relevance-btn').setAttribute('aria-pressed', String(onlyRelevant))
     document.querySelectorAll('[data-cat]').forEach(btn => btn.setAttribute('aria-pressed', String(categories.includes(btn.dataset.cat))))
     renderCompanies()
-    const count = categories.length + [STATE.companies.length, STATE.pinnedOnly, !onlyRelevant, STATE.status !== (board ? "" : "new"), action, maxAgeHours, board && STATE.kanbanCity, board && STATE.kanbanMinScore].filter(Boolean).length
+    const discovery = !board && !STATE.queue
+    const count = categories.length + [STATE.companies.length, STATE.pinnedOnly, onlyRelevant !== discovery, STATE.status !== (discovery ? 'new' : ''), action, maxAgeHours, board && STATE.kanbanCity, board && STATE.kanbanMinScore].filter(Boolean).length
     document.getElementById('filter-indicator').textContent = count ? '(' + count + ')' : ''
     document.getElementById('view-title').textContent = board ? 'Takip panosu' : STATE.status === 'new' ? 'Yeni ilanlar' : 'İlanlar'
 }
@@ -494,8 +501,72 @@ function toggleOnlyRelevant() {
 }
 
 // ── Filter Application ────────────────────────────────────────────
+const viewFilters = {}
+function defaultFilters(board) {
+    return {
+        categories: [], companies: [], pinnedOnly: false, search: '', action: '', maxAgeHours: '',
+        onlyRelevant: !board, sort: 'fresh_score', status: board ? '' : 'new', queue: '', page: 1
+    }
+}
+
+function setQueue(queue) {
+    if (STATE.viewMode !== 'feed') setViewMode('feed')
+    clearTimeout(searchTimer)
+    Object.assign(STATE, defaultFilters(false))
+    if (queue) Object.assign(STATE, {queue, status:'', onlyRelevant:false})
+    document.getElementById('search-input').value = ''
+    document.getElementById('company-query').value = ''
+    applyFilters()
+}
+
+function queueJobs(jobs, queue, today = getTodayYMD()) {
+    const end = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0,10)
+    return jobs.filter(j => {
+        const closed = j.availability === 'closed' || Boolean(j.deadline && j.deadline < today)
+        const active = !closed && j.status === 'new'
+        switch (queue) {
+            case 'daily': return active && j.ai_action === 'apply' && j.eligibility === 'clear' && Number.isFinite(j.match_score)
+            case 'review': return active && j.eligibility !== 'blocked' && j.ai_action !== 'skip' &&
+                (j.eligibility === 'review' || j.availability !== 'open' || j.ai_action === 'watch')
+            case 'deadline': return active && j.deadline && j.deadline <= end
+            case 'due': return j.status !== 'skipped' && j.status !== 'rejected' && j.follow_up_at && extractDateYMD(j.follow_up_at) && extractDateYMD(j.follow_up_at) <= today
+            case 'manual': return j.source === 'manual'
+            case 'closed': return closed
+            default: return true
+        }
+    })
+}
+
+// Sadece kısa listede grupla. Her alternatif ayrı bir kayıt olarak açılabilir.
+const dailyGroups = new Map()
+function dailyShortlist(list) {
+    const groups = new Map()
+    const picks = []
+    const ordered = [...list].sort((a,b) => Number(isEuropeJob(b)) - Number(isEuropeJob(a)) ||
+        Number(b.availability === 'open') - Number(a.availability === 'open'))
+    for (const j of ordered) {
+        const key = [j.company, j.title, j.location].map(x => lowerText(x).trim().replace(/\s+/g, ' ')).join('\n')
+        if (groups.has(key)) {
+            dailyGroups.get(groups.get(key)).push(j)
+        } else if (picks.length < 10) {
+            groups.set(key, j.id)
+            dailyGroups.set(j.id, [])
+            picks.push(j)
+        }
+    }
+    return picks
+}
+
+function similarPostings(j) {
+    const other = dailyGroups.get(j.id)
+    if (!other?.length) return ''
+    const links = other.map(x => `<button class="j-link" onclick="openDetailModal('${safeJsId(x.id)}')">${escapeHtml(x.source)} · ${escapeHtml(x.title)}</button>`)
+    return `<details class="text-xs text-slate-400"><summary>Benzer kayıtlar (${links.length})</summary>${links.join('<br>')}</details>`
+}
+
 function applyFilters(resetPage = true) {
-    let list = [...STATE.rawJobs]
+    let list = queueJobs(STATE.rawJobs, STATE.queue)
+    dailyGroups.clear()
 
     // 0. Only Relevant Filter (Hide noise: < 5.0 or action == skip, preserve user-triaged & explicit skip/skipped filters)
     if (STATE.onlyRelevant) {
@@ -576,6 +647,7 @@ function applyFilters(resetPage = true) {
         })
     }
 
+    if (STATE.queue === 'daily') list = dailyShortlist(list)
     STATE.filteredJobs = list
     syncControls()
     const maxPage = Math.max(1, Math.ceil(list.length / STATE.limit))
@@ -593,9 +665,12 @@ function applyFilters(resetPage = true) {
 function setViewMode(mode) {
     if (mode === STATE.viewMode) return
     const board = mode === 'kanban'
-    if (board) STATE.feedStatus = STATE.status
-    else STATE.boardStatus = STATE.status
-    STATE.status = board ? (STATE.boardStatus ?? '') : STATE.feedStatus
+    clearTimeout(searchTimer)
+    const snapshot = Object.fromEntries(Object.keys(defaultFilters(board)).map(key => [key, STATE[key]]))
+    viewFilters[STATE.viewMode] = snapshot
+    Object.assign(STATE, viewFilters[mode] || defaultFilters(board))
+    document.getElementById('search-input').value = STATE.search
+    document.getElementById('company-query').value = ''
     STATE.viewMode = mode
     document.getElementById('btn-view-feed').setAttribute('aria-pressed', String(!board))
     document.getElementById('btn-view-kanban').setAttribute('aria-pressed', String(board))
@@ -654,7 +729,7 @@ function renderJobCard(j) {
     const age = date ? (j.posted_at ? '' : 'Görüldü · ') + formatRelativeAge(Math.max(0, Date.now() - date.getTime()) / 3600000) : ''
     const tracking = renderTrackingBadges(j)
     const skills = (j.skill_overlap || []).slice(0, 4).map(s => `<span>${escapeHtml(s)}</span>`)
-    if (j.missing_skills?.length) skills.push(`<span class="j-warn" title="${escapeHtml(j.missing_skills.join(', '))}">${j.missing_skills.length} eksik</span>`)
+    if (j.missing_skills?.length) skills.push(`<span class="j-warn" title="${escapeHtml(j.missing_skills.join(', '))}">Eksik · ${escapeHtml(j.missing_skills.join(", "))}</span>`)
     const status = j.status || 'new'
     const newJob = status === 'new'
     const pending = pendingStatuses.has(j.id)
@@ -670,7 +745,7 @@ function renderJobCard(j) {
                 <strong>${escapeHtml(j.title)}</strong>
                 <span class="j-truncate">${escapeHtml(company)}</span>
             </button>
-            <span class="j-score" style="color:${scoreColor};--score:${Math.min(100,Math.max(0,score*10))}%" title="Eşleşme skoru · 10 üzerinden ${score.toFixed(1)}" aria-label="Eşleşme skoru ${score.toFixed(1)} / 10">${score.toFixed(1)}</span>
+            ${j.match_score == null ? '<span class="text-xs text-slate-400">Puansız</span>' : `<span class="j-score" style="color:${scoreColor};--score:${Math.min(100,Math.max(0,score*10))}%" title="Eşleşme skoru · 10 üzerinden ${score.toFixed(1)}" aria-label="Eşleşme skoru ${score.toFixed(1)} / 10">${score.toFixed(1)}</span>`}
         </div>
         <div class="j-flex j-meta">
             <svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg>
@@ -678,6 +753,7 @@ function renderJobCard(j) {
             ${meta ? `<span>·</span><span>${escapeHtml(meta)}</span>` : ''}
             ${age ? `<span>·</span><span style="white-space:nowrap" title="${escapeHtml(formatModalPostedText(j))}">${escapeHtml(age)}</span>` : ''}
         </div>
+        ${postingSummary(j)}
         ${j.ai_reasoning ? `<p class="j-reason line-clamp-2">${escapeHtml(j.ai_reasoning)}</p>` : ''}
         ${skills.length ? `<div class="j-skills">${skills.join('')}</div>` : ''}
         ${flags.length ? `<div class="j-truncate text-xs text-amber-300" title="${escapeHtml(flags.join(' · '))}">Dikkat · ${escapeHtml(flags[0])}</div>` : ''}
@@ -697,6 +773,7 @@ function renderJobCard(j) {
             <button class="j-btn j-spacer" onclick="openDetailModal('${id}')">Detay</button>
             <a class="j-btn j-primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer">İlana git<svg class="j-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
         </footer>
+        ${similarPostings(j)}
     </article>`
 }
 
@@ -801,7 +878,7 @@ function openDetailModal(id) {
 
     const scoreEl = document.getElementById('modal-score')
     scoreEl.className = `text-center px-3 py-1.5 rounded-xl border font-mono font-bold text-base ${scoreColor}`
-    scoreEl.innerHTML = `<div>${score.toFixed(1)}</div><div class="text-[9px] uppercase tracking-wider font-sans font-normal">AI Skor</div>`
+    scoreEl.innerHTML = j.match_score == null ? "Puansız" : `<div>${score.toFixed(1)}</div><div class="text-[9px] uppercase tracking-wider font-sans font-normal">AI Skor</div>`
 
     document.getElementById('modal-reasoning').textContent = j.ai_reasoning || 'AI gerekçesi henüz oluşturulmadı.'
 
@@ -926,21 +1003,7 @@ function openDetailModal(id) {
     document.getElementById('modal-title').focus({preventScroll:true})
     document.querySelectorAll('#detail-modal > div, #detail-modal > div > .overflow-y-auto').forEach(el => { el.scrollTop = 0 })
 
-    preloadModalKits(j)
-}
-
-async function preloadModalKits(j) {
-    if (!j) return
-    if (j.has_tailored && !j.own_words) {
-        await generateTailoredAssets(false, 'letter')
-    }
-    if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_interview_prep) {
-        const shouldFocusInterview = !j.has_tailored || j.status === 'interview'
-        await generateInterviewPrep(false, shouldFocusInterview)
-    }
-    if (STATE.selectedJob && STATE.selectedJob.id === j.id && j.has_cold_outreach && !j.own_words) {
-        await generateColdOutreach(false, false)
-    }
+    renderPosting(j)
 }
 
 function resetTailorAndInterviewDOM() {
@@ -1063,6 +1126,7 @@ function openOutreachTab() {
 
 async function generateTailoredAssets(force = false, targetTab = 'letter') {
     if (!STATE.selectedJob) return
+    if (STATE.selectedJob.own_words) return toast('İşveren kendi ifadelerini kullanmanı istiyor.')
     const jobId = STATE.selectedJob.id
     const sessionId = modalSessionId
     const reqSeq = ++tailorReqSeq
@@ -1215,6 +1279,7 @@ async function generateInterviewPrep(force = false, switchAfter = true) {
 
 async function generateColdOutreach(force = false, switchAfter = true) {
     if (!STATE.selectedJob) return
+    if (STATE.selectedJob.own_words) return toast('İşveren kendi ifadelerini kullanmanı istiyor.')
     const jobId = STATE.selectedJob.id
     const sessionId = modalSessionId
     const reqSeq = ++outreachReqSeq
@@ -1358,6 +1423,7 @@ function renderTailoredData(data) {
 }
 
 function renderInterviewPrepData(data) {
+    document.getElementById('interview-warnings').textContent = (data.warnings || []).join(' · ')
     document.getElementById('interview-role-focus').textContent = data.role_focus_summary || 'Rol odak özeti bulunamadı.'
 
     const techEl = document.getElementById('interview-technical-list')
@@ -1614,7 +1680,10 @@ document.addEventListener('keydown', (e) => {
 
 // ── Single Job Deletion ───────────────────────────────────────────
 async function deleteSingleJob(id) {
-    const card = document.getElementById(`card-${id}`) || document.getElementById(`kanban-card-${id}`)
+    if (pendingStatuses.has(id)) return
+    pendingStatuses.add(id)
+    const safeId = safeJsId(id)
+    const card = document.getElementById(`card-${safeId}`) || document.getElementById(`kanban-card-${safeId}`)
     try {
         if (card) {
             card.style.opacity = '0.4'
@@ -1638,6 +1707,8 @@ async function deleteSingleJob(id) {
         }
         toast(`İlan silinemedi: ${err.message}`, 'error')
         load(false)
+    } finally {
+        pendingStatuses.delete(id)
     }
 }
 
@@ -1659,17 +1730,18 @@ async function executeClearAll() {
         closeClearModal()
         await API.clearAll()
         jobsRevision++
-        STATE.rawJobs = []
-        STATE.filteredJobs = []
-        STATE.page = 1
         if (STATE.selectedJob) closeDetailModal()
+        const revision = jobsRevision
+        const page = await API.getJobs()
+        if (revision !== jobsRevision) return
+        STATE.rawJobs = page.jobs
         recomputeStatsFromRawJobs()
         updateStatsNavbar()
-        applyFilters(false)
-        toast('Tüm ilanlar başarıyla temizlendi', 'success')
+        applyFilters()
+        toast('Takipsiz yeni ilanlar temizlendi', 'success')
     } catch (err) {
-        console.error('Tümü temizlenemedi:', err)
-        toast(`Tümünü temizleme başarısız oldu: ${err.message}`, 'error')
+        console.error('Temizleme veya yenileme hatası:', err)
+        toast(`Temizleme veya liste yenileme başarısız oldu: ${err.message}`, 'error')
     }
 }
 
@@ -1738,10 +1810,11 @@ function renderKanbanCard(j) {
                 ${freshnessBadge}
             </div>
             <div class="flex items-center gap-1 px-2 py-0.5 rounded border font-mono font-bold text-[11px] flex-shrink-0 ${scoreColor}">
-                <span>${score.toFixed(1)}</span>
+                <span>${j.match_score == null ? 'Puansız' : score.toFixed(1)}</span>
             </div>
         </div>
 
+        ${postingSummary(j)}
         <div class="cursor-pointer" onclick="openDetailModal('${safeId}')">
             <div class="text-[11px] font-semibold text-cyan-400 truncate mb-0.5">${escapeHtml(j.company)}</div>
             <h4 class="text-xs font-bold text-dark-textHeading group-hover:text-cyan-300 transition line-clamp-2 leading-tight">${escapeHtml(j.title)}</h4>
@@ -1886,13 +1959,20 @@ async function updateJobStatus(id, newStatus, reason) {
     if (!targetRaw) return
     const change = { status: result?.status || newStatus }
     if (result?.applied_at) change.applied_at = result.applied_at
+    for (const key of ['availability', 'eligibility', 'ai_action', 'match_score', 'red_flags']) {
+        if (result && key in result) change[key] = result[key]
+    }
+    change.skip_reason = result?.skip_reason || ''
     Object.assign(targetRaw, change)
+    recomputeStatsFromRawJobs()
+    updateStatsNavbar()
     applyFilters(false)
 
     if (STATE.selectedJob?.id === id) {
         Object.assign(STATE.selectedJob, change)
         if (modalSelect) modalSelect.value = change.status
         syncModalAppliedAt(STATE.selectedJob)
+        renderPosting(STATE.selectedJob)
         const modalBadges = document.getElementById('modal-badges')
         if (modalBadges && targetRaw) {
             const meta = SOURCE_META[targetRaw.source] || { label: targetRaw.source, badge: 'bg-slate-700/30 text-slate-300 border-slate-600' }
@@ -1906,22 +1986,6 @@ async function updateJobStatus(id, newStatus, reason) {
 
     const label = STATUS_LABELS[change.status] || change.status
     toast(`Durum güncellendi: ${label}`, 'success')
-
-    if (change.status === 'interview') {
-        if (STATE.selectedJob && STATE.selectedJob.id === id) {
-            openInterviewPrepTab()
-        } else if (targetRaw && !targetRaw.has_interview_prep) {
-            toast('Mülakat Hazırlık Kiti (3 Teknik + 2 STAR) arka planda hazırlanıyor...', 'info')
-            API.interviewPrep(id, false)
-                .then(() => {
-                    const item = STATE.rawJobs.find(x => x.id === id)
-                    if (item) item.has_interview_prep = true
-                    refreshJobCardInView(id)
-                    toast('Mülakat Hazırlık Kiti hazır! İlan detayından inceleyebilirsiniz.', 'success')
-                })
-                .catch(e => console.error('Auto interview prep error:', e))
-        }
-    }
 }
 
 function onModalStatusChange(val) {
@@ -2004,15 +2068,15 @@ function setSort(val) {
 
 function resetFilters() {
     clearTimeout(searchTimer)
-    Object.assign(STATE, {
-        categories: [], companies: [], pinnedOnly: false, search: '', action: '', maxAgeHours: '', onlyRelevant: true, sort: 'fresh_score',
-        status: STATE.viewMode === 'kanban' ? '' : 'new', feedStatus: 'new', boardStatus: '',
-        kanbanMinScore: 0, page: 1
-    })
+    const board = STATE.viewMode === 'kanban'
+    Object.assign(STATE, defaultFilters(board))
     document.getElementById('company-query').value = ''
     document.getElementById('search-input').value = ''
-    document.getElementById('kanban-min-score').value = '0'
-    setKanbanCity('')
+    if (board) {
+        document.getElementById('kanban-min-score').value = '0'
+        STATE.kanbanMinScore = 0
+        setKanbanCity('')
+    } else applyFilters()
     if (STATE.marketSkillsOpen && STATE.marketSkillsCache[STATE.marketSkillsDays]) {
         renderMarketSkillsPanel(STATE.marketSkillsCache[STATE.marketSkillsDays])
     }
@@ -2133,8 +2197,8 @@ function safeJsId(id) {
 function safeRawUrl(raw) {
     if (!raw) return '#'
     try {
-        const u = new URL(String(raw), window.location.origin)
-        if (u.protocol === 'http:' || u.protocol === 'https:') {
+        const u = new URL(String(raw))
+        if (!u.username && !u.password && ['http:', 'https:'].includes(u.protocol)) {
             return u.href
         }
     } catch (_) {}
@@ -2583,7 +2647,7 @@ async function saveJobTracking() {
         const filtIdx = STATE.filteredJobs.findIndex(x => x.id === jobId)
         if (filtIdx !== -1) STATE.filteredJobs[filtIdx] = { ...STATE.filteredJobs[filtIdx], ...merged }
 
-        refreshJobCardInView(jobId)
+        applyFilters(false)
 
         if (isActiveModalJob(jobId, sessionId) && reqSeq === trackingReqSeq) {
             STATE.selectedJob = { ...STATE.selectedJob, ...merged }
@@ -2653,5 +2717,101 @@ function updateOutreachNoteCounter(text) {
         counterEl.className = 'px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 font-mono text-[10px] text-rose-300'
     } else {
         counterEl.className = 'px-1.5 py-0.5 rounded bg-dark-surface border border-dark-border font-mono text-[10px] text-emerald-400'
+    }
+}
+
+function postingSummary(j) {
+    const state = {open:'Açık', closed:'Kapalı'}[j.availability] || 'Açık olduğu doğrulanmadı'
+    const eligibility = {review:'Kontrol gerekli', blocked:'Engel var'}[j.eligibility]
+    const parts = [state, j.deadline && 'Son gün ' + j.deadline, eligibility, j.eligibility_reason]
+    return `<p class="text-xs ${eligibility || j.availability === 'closed' ? 'text-amber-300' : 'text-slate-400'}">${escapeHtml(parts.filter(Boolean).join(' · '))}</p>`
+}
+
+function supportsATS(raw) {
+    try {
+        const u = new URL(raw)
+        if (u.protocol !== 'https:' || u.username || u.password || u.port) return false
+        const path = u.pathname
+        switch (u.hostname) {
+            case 'boards.greenhouse.io':
+            case 'job-boards.greenhouse.io': return /^\/[\w-]{1,100}\/jobs\/\d{1,120}\/?$/.test(path)
+            case 'jobs.smartrecruiters.com': return /^\/[\w-]{1,100}\/\d{1,120}\/?$/.test(path)
+            case 'jobs.lever.co': return /^\/[\w-]{1,100}\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/?$/i.test(path)
+        }
+    } catch {}
+    return false
+}
+
+const checking = new Set()
+function renderPosting(j) {
+    const info = document.getElementById('posting-info')
+    const checked = parseValidDate(j.checked_at)
+    info.innerHTML = postingSummary(j) + (checked ? 'Son kontrol · ' + checked.toLocaleString('tr-TR') : '')
+    const ats = document.getElementById('ats-check')
+    ats.hidden = !supportsATS(j.url)
+    ats.style.display = ats.hidden ? 'none' : ''
+    ats.disabled = checking.has(j.id)
+    document.getElementById('manual-check').disabled = checking.has(j.id) || j.skip_reason === 'closed' || Boolean(j.deadline && j.deadline < getTodayYMD())
+}
+
+async function checkPosting(manual) {
+    const job = STATE.selectedJob
+    if (!job || checking.has(job.id)) return
+    if (manual && !window.confirm('İşveren sayfasında bu ilanın hâlâ açık olduğunu bizzat kontrol ettin mi?')) return
+    checking.add(job.id)
+    renderPosting(job)
+    try {
+        const updated = await requestJSON(`/api/jobs/${encodeURIComponent(job.id)}/check${manual ? '?manual=true' : ''}`, {method:'POST'})
+        jobsRevision++
+        const change = {availability:updated.availability, checked_at:updated.checked_at}
+        const current = STATE.rawJobs.find(j => j.id === job.id)
+        if (current) {
+            if (current.status === updated.status) change.ai_action = updated.ai_action
+            Object.assign(current, change)
+        }
+        if (STATE.selectedJob?.id === job.id) Object.assign(STATE.selectedJob, change)
+        recomputeStatsFromRawJobs()
+        updateStatsNavbar()
+        applyFilters(false)
+    } catch (err) {
+        toast(err.message, 'error')
+    } finally {
+        checking.delete(job.id)
+        if (STATE.selectedJob?.id === job.id) renderPosting(STATE.selectedJob)
+    }
+}
+
+async function addManual(form) {
+    const save = form.querySelector('[type=submit]')
+    if (save.disabled) return
+    const error = document.getElementById('manual-error')
+    error.textContent = ''
+    const raw = Object.fromEntries(new FormData(form))
+    const fields = Object.fromEntries(
+        Object.entries(raw).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
+    )
+    if (!fields.title || !fields.company) {
+        error.textContent = 'Pozisyon ve şirket alanları boş bırakılamaz.'
+        return
+    }
+    if (!/^https:\/\//i.test(fields.url) || safeRawUrl(fields.url) === '#') {
+        error.textContent = 'Kullanıcı bilgisi içermeyen bir HTTPS bağlantısı gir.'
+        return
+    }
+    save.disabled = true
+    try {
+        const job = await requestJSON('/api/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(fields)})
+        jobsRevision++
+        STATE.rawJobs = [job, ...STATE.rawJobs.filter(j => j.id !== job.id)]
+        form.reset()
+        document.getElementById('manual').close()
+        setQueue('manual')
+        recomputeStatsFromRawJobs()
+        updateStatsNavbar()
+        toast('İlan puansız kaydedildi', 'success')
+    } catch (err) {
+        error.textContent = err.message
+    } finally {
+        save.disabled = false
     }
 }
