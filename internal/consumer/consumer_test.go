@@ -268,3 +268,18 @@ func TestConsumerXReadGroupErrorBackoffAndRecovery(t *testing.T) {
 		t.Fatalf("expected errBackoff reset to 1ms after redis.Nil recovery, got %v", c.errBackoff)
 	}
 }
+
+func TestSafeRecentRejections(t *testing.T) {
+	c := &Consumer{}
+	for i := 0; i < 7; i++ {
+		c.recordRejection("private", "title_blacklist:private")
+	}
+	samples := c.RecentRejections()
+	if len(samples) != 5 || samples[0] != "Diğer · Başlık filtresi" {
+		t.Fatal(samples)
+	}
+	samples[0] = "changed"
+	if c.RecentRejections()[0] == "changed" {
+		t.Fatal("shared slice")
+	}
+}

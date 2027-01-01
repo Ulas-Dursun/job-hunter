@@ -120,14 +120,19 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS follow_up_at TIMESTAMPTZ;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
 		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS content_hash VARCHAR(16);
-		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS skip_reason TEXT NOT NULL DEFAULT '';
+		ALTER TABLE jobs ADD COLUMN IF NOT EXISTS availability TEXT NOT NULL DEFAULT 'unknown';
+  ALTER TABLE jobs ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
+  ALTER TABLE jobs ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+  ALTER TABLE jobs ADD COLUMN IF NOT EXISTS skip_reason TEXT NOT NULL DEFAULT '';
 		CREATE INDEX IF NOT EXISTS idx_jobs_effective_posted ON jobs (COALESCE(posted_at, scraped_at) DESC);
 		CREATE INDEX IF NOT EXISTS idx_jobs_follow_up_at ON jobs (follow_up_at) WHERE follow_up_at IS NOT NULL;
 
 		CREATE OR REPLACE FUNCTION set_updated_at()
 		RETURNS TRIGGER AS $$
 		BEGIN
-			NEW.updated_at = NOW();
+			IF NEW.checked_at IS NOT DISTINCT FROM OLD.checked_at THEN
+     NEW.updated_at = NOW();
+    END IF;
 			RETURN NEW;
 		END;
 		$$ LANGUAGE plpgsql;
@@ -211,7 +216,7 @@ func shouldRunRetention(now, lastRun time.Time, interval time.Duration) bool {
 func (p *PostgresPool) pruneOldLowScoreJobs(ctx context.Context) bool {
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM jobs
-		WHERE status IN ('new', 'skipped')
+		WHERE status IN ('new', 'skipped') AND source <> 'manual' AND skip_reason = ''
 		  AND COALESCE(BTRIM(notes), '') = ''
 		  AND COALESCE(outreach_status, 'none') IN ('', 'none')
 		  AND follow_up_at IS NULL

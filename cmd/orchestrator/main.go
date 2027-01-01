@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +27,9 @@ import (
 )
 
 func main() {
+	dashboardOnly := flag.Bool("dashboard-only", false, "run only PostgreSQL connection and Dashboard HTTP server (no retention cleaner, Redis consumer, worker pool, or scheduler)")
+	flag.Parse()
+
 	// ── 1. Logging ────────────────────────────────────────────────────────────
 	logLevel := slog.LevelInfo
 	if os.Getenv("LOG_LEVEL") == "debug" {
@@ -54,6 +59,13 @@ func main() {
 		"primary_roles", len(cfg.Candidate.TargetRoles.Primary),
 		"sources_enabled", countEnabledSources(cfg),
 	)
+	if rawDate := strings.TrimSpace(cfg.Candidate.EarliestStartDate); rawDate != "" {
+		if parsed, parseErr := time.Parse("2006-01-02", rawDate); parseErr != nil {
+			slog.Warn("invalid candidate.earliest_start_date; expected YYYY-MM-DD", "value", rawDate, "error", parseErr)
+		} else {
+			filter.SetEarliestStartDate(parsed)
+		}
+	}
 
 	// ── 4. Context — graceful shutdown ────────────────────────────────────────
 	ctx, cancel := signal.NotifyContext(context.Background(),
@@ -72,6 +84,24 @@ func main() {
 		os.Exit(1)
 	}
 	defer pg.Close()
+
+	// ── 5b. Dashboard-only modu (Redis, worker, retention ve scheduler kapalı) ─
+	if *dashboardOnly {
+		marketAnalyzer := intelligence.NewAnalyzer(pg.Pool(), collectCandidateSkills(cfg.Candidate.Skills))
+		api.StartServer(ctx, cfg.Server.DashboardPort, pg.Pool(), nil, marketAnalyzer, nil)
+		dashboardURL := fmt.Sprintf("http://localhost:%d", cfg.Server.DashboardPort)
+		slog.Info("dashboard-only mode: AI draft generation, Redis consumer, workers, retention cleaner, and Telegram scheduler are disabled")
+		slog.Info("════════════════════════════════════════")
+		slog.Info("  📊 DASHBOARD READY (DASHBOARD-ONLY)")
+		slog.Info("  " + dashboardURL)
+		slog.Info("════════════════════════════════════════")
+
+		<-ctx.Done()
+		slog.Info("shutdown signal received, stopping dashboard gracefully")
+		waitForServerStop(fmt.Sprintf("127.0.0.1:%d", cfg.Server.DashboardPort), 3*time.Second)
+		slog.Info("dashboard server stopped cleanly")
+		return
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -103,18 +133,16 @@ func main() {
 	// ── 7b. Dashboard API Server & ATS Tailor Service ─────────────────────────
 	tailorService := analyzer.NewTailorService(&cfg.Gemini, &cfg.Candidate)
 	marketAnalyzer := intelligence.NewAnalyzer(pg.Pool(), collectCandidateSkills(cfg.Candidate.Skills))
-	api.StartServer(ctx, cfg.Server.DashboardPort, pg.Pool(), tailorService, marketAnalyzer)
+	cheapFilter := filter.NewCheapFilter(&cfg.Candidate)
+	jobConsumer := consumer.New(rc.Client(), cheapFilter, appMetrics, &cfg.Redis)
+	api.StartServer(ctx, cfg.Server.DashboardPort, pg.Pool(), tailorService, marketAnalyzer, jobConsumer.RecentRejections)
 	dashboardURL := fmt.Sprintf("http://localhost:%d", cfg.Server.DashboardPort)
 	slog.Info("════════════════════════════════════════")
 	slog.Info("  📊 DASHBOARD READY")
 	slog.Info("  " + dashboardURL)
 	slog.Info("════════════════════════════════════════")
 
-	// ── 8. Cheap Filter ───────────────────────────────────────────────────────
-	cheapFilter := filter.NewCheapFilter(&cfg.Candidate)
-
 	// ── 9. Consumer (jobs:raw → jobs:filtered) ────────────────────────────────
-	jobConsumer := consumer.New(rc.Client(), cheapFilter, appMetrics, &cfg.Redis)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()

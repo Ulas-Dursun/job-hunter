@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,7 +58,7 @@ type JobFilter struct {
 }
 
 const baseJobColumns = `
-	id, source, title, company, location, url,
+	id, source, title, company, COALESCE(location,''), url,
 	COALESCE(description, ''), posted_at,
 	COALESCE(posted_at, scraped_at) AS effective_posted_at,
 	match_score::float8 AS match_score,
@@ -72,7 +74,7 @@ const baseJobColumns = `
 	(cover_letter IS NOT NULL AND cover_letter <> '' AND tailored_cv IS NOT NULL) AS has_tailored,
 	(interview_prep IS NOT NULL) AS has_interview_prep,
 	(cold_outreach IS NOT NULL) AS has_cold_outreach,
-	scraped_at`
+	scraped_at, availability, checked_at, COALESCE(last_seen_at,scraped_at), skip_reason`
 
 // Filtreleme önce tam açıklama üzerinden yapılır, istemciye listPreview gönderilir.
 const listJobColumns = baseJobColumns
@@ -94,13 +96,11 @@ func escapeSearchParam(p *string) *string {
 
 func buildJobsWhereClause(f JobFilter) (string, []any) {
 	searchParam := escapeSearchParam(f.Search)
-	args := []any{f.Status, f.Action, f.RoleFamily, f.MinScore, searchParam}
-	where := `WHERE match_score IS NOT NULL
+	args := []any{f.Status, f.RoleFamily, searchParam}
+	where := `WHERE (match_score IS NOT NULL OR source = 'manual')
 		  AND ($1::text   IS NULL OR status = $1::text)
-		  AND ($2::text   IS NULL OR ai_action = $2::text)
-		  AND ($3::text   IS NULL OR role_family = $3::text)
-		  AND ($4::float8 IS NULL OR match_score >= $4::float8)
-		  AND ($5::text   IS NULL OR title ILIKE '%' || $5::text || '%' ESCAPE '\' OR company ILIKE '%' || $5::text || '%' ESCAPE '\')`
+		  AND ($2::text   IS NULL OR role_family = $2::text)
+		  AND ($3::text   IS NULL OR title ILIKE '%' || $3::text || '%' ESCAPE '\' OR company ILIKE '%' || $3::text || '%' ESCAPE '\')`
 	if f.MaxAgeHours > 0 {
 		args = append(args, f.MaxAgeHours)
 		where += fmt.Sprintf("\n\t\t  AND COALESCE(posted_at, scraped_at) >= NOW() - make_interval(hours => $%d)", len(args))
@@ -108,33 +108,9 @@ func buildJobsWhereClause(f JobFilter) (string, []any) {
 	return where, args
 }
 
-func buildOrderByClause(sortMode string) string {
-	switch sortMode {
-	case "date":
-		return "ORDER BY COALESCE(posted_at, scraped_at) DESC, match_score DESC NULLS LAST"
-	case "fresh_score":
-		return "ORDER BY (COALESCE(match_score, 0) + CASE WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '24 hours' THEN 0.8 WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '72 hours' THEN 0.4 ELSE 0 END) DESC, COALESCE(posted_at, scraped_at) DESC"
-	default:
-		return "ORDER BY match_score DESC NULLS LAST, COALESCE(posted_at, scraped_at) DESC"
-	}
-}
-
 func buildListJobsQuery(f JobFilter) (string, []any) {
 	where, args := buildJobsWhereClause(f)
-	limitParam := len(args) + 1
-	offsetParam := len(args) + 2
-	args = append(args, f.Limit, f.Offset)
-	query := fmt.Sprintf(
-		"SELECT %s\n\t\tFROM jobs\n\t\t%s\n\t\t%s\n\t\tLIMIT $%d::int OFFSET $%d::int",
-		listJobColumns, where, buildOrderByClause(f.Sort)+", id ASC", limitParam, offsetParam,
-	)
-	return query, args
-}
-
-func buildCountJobsQuery(f JobFilter) (string, []any) {
-	where, args := buildJobsWhereClause(f)
-	query := fmt.Sprintf("SELECT COUNT(*)\n\t\tFROM jobs\n\t\t%s", where)
-	return query, args
+	return "SELECT " + listJobColumns + " FROM jobs " + where, args
 }
 
 const updateStatusQuery = `
@@ -163,7 +139,7 @@ func scanJob(row rowScanner) (JobDTO, error) {
 		&j.OutreachStatus,
 		&j.FollowUpAt,
 		&j.AppliedAt,
-		&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt,
+		&j.HasTailored, &j.HasInterviewPrep, &j.HasColdOutreach, &j.ScrapedAt, &j.Availability, &j.CheckedAt, &j.LastSeenAt, &j.SkipReason,
 	); err != nil {
 		return JobDTO{}, err
 	}
@@ -179,11 +155,20 @@ func scanJob(row rowScanner) (JobDTO, error) {
 
 // ListJobs returns jobs matching the given filter, sorted and paginated.
 func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, error) {
+	jobs, err := r.reviewedJobs(ctx, f)
+	if err != nil {
+		return nil, 0, err
+	}
+	return pageJobs(jobs, f, time.Now()), len(jobs), nil
+}
+
+// Skor ve aksiyon tam metne göre değişebilir. Filtre ve sayfa sınırı bu karardan sonra uygulanır.
+func (r *Repository) reviewedJobs(ctx context.Context, f JobFilter) ([]JobDTO, error) {
 	query, args := buildListJobsQuery(f)
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("listing jobs: %w", err)
+		return nil, fmt.Errorf("listing jobs: %w", err)
 	}
 	defer rows.Close()
 
@@ -191,30 +176,58 @@ func (r *Repository) ListJobs(ctx context.Context, f JobFilter) ([]JobDTO, int, 
 	for rows.Next() {
 		j, err := scanJob(rows)
 		if err != nil {
-			return nil, 0, fmt.Errorf("scanning job row: %w", err)
+			return nil, fmt.Errorf("scanning job row: %w", err)
+		}
+		if f.Action != nil && (j.AIAction == nil || *j.AIAction != *f.Action) {
+			continue
+		}
+		if f.MinScore != nil && (j.MatchScore == nil || *j.MatchScore < *f.MinScore) {
+			continue
 		}
 		j.Description = listPreview(j.Description)
 		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
-	total, err := r.countJobs(ctx, f)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return jobs, total, nil
+	return jobs, nil
 }
 
-// countJobs returns the total number of jobs matching the filter,
-// ignoring pagination — used for the "Total: N" UI element.
-func (r *Repository) countJobs(ctx context.Context, f JobFilter) (int, error) {
-	var total int
-	query, args := buildCountJobsQuery(f)
-	err := r.pool.QueryRow(ctx, query, args...).Scan(&total)
-	return total, err
+func pageJobs(jobs []JobDTO, f JobFilter, now time.Time) []JobDTO {
+	rank := func(j JobDTO) float64 {
+		score := 0.0
+		if j.MatchScore != nil {
+			score = *j.MatchScore
+		} else if f.Sort != "fresh_score" {
+			return -1
+		}
+		if f.Sort == "fresh_score" {
+			age := now.Sub(j.EffectivePostedAt)
+			if age <= 24*time.Hour {
+				score += 0.8
+			} else if age <= 72*time.Hour {
+				score += 0.4
+			}
+		}
+		return score
+	}
+	sort.Slice(jobs, func(i, k int) bool {
+		a, b := jobs[i], jobs[k]
+		sameDate := a.EffectivePostedAt.Equal(b.EffectivePostedAt)
+		if f.Sort == "date" && !sameDate {
+			return a.EffectivePostedAt.After(b.EffectivePostedAt)
+		}
+		if x, y := rank(a), rank(b); x != y {
+			return x > y
+		}
+		if !sameDate {
+			return a.EffectivePostedAt.After(b.EffectivePostedAt)
+		}
+		return a.ID < b.ID
+	})
+	start := min(len(jobs), max(f.Offset, 0))
+	return jobs[start : start+min(len(jobs)-start, max(f.Limit, 0))]
 }
 
 // GetJob returns a single job by ID.
@@ -333,107 +346,75 @@ func (r *Repository) UpdateStatus(ctx context.Context, id, status, reason string
 
 // GetStats returns aggregated statistics for the dashboard header and charts.
 func (r *Repository) GetStats(ctx context.Context) (*StatsDTO, error) {
-	stats := &StatsDTO{}
-
-	row := r.pool.QueryRow(ctx, `
-		SELECT
-			COUNT(*),
-			COUNT(*) FILTER (WHERE ai_action = 'apply'),
-			COUNT(*) FILTER (WHERE ai_action = 'watch'),
-			COUNT(*) FILTER (WHERE ai_action = 'skip'),
-			COALESCE(AVG(match_score)::float8, 0),
-			COALESCE(MAX(match_score)::float8, 0)
-		FROM jobs
-		WHERE match_score IS NOT NULL
-	`)
-	if err := row.Scan(
-		&stats.TotalJobs, &stats.ApplyCount, &stats.WatchCount, &stats.SkipCount,
-		&stats.AvgScore, &stats.TopScore,
-	); err != nil {
-		return nil, fmt.Errorf("scanning stats: %w", err)
-	}
-
-	buckets, err := r.scoreBuckets(ctx)
+	jobs, err := r.reviewedJobs(ctx, JobFilter{})
 	if err != nil {
 		return nil, err
 	}
-	stats.ScoreBuckets = buckets
-
-	companies, err := r.topCompanies(ctx)
-	if err != nil {
-		return nil, err
-	}
-	stats.TopCompanies = companies
-
-	return stats, nil
+	return summarizeJobs(jobs), nil
 }
 
-// scoreBuckets returns a fixed-order histogram of match scores for charting.
-func (r *Repository) scoreBuckets(ctx context.Context) ([]ScoreBucket, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT
-			CASE
-				WHEN match_score < 2 THEN '0-2'
-				WHEN match_score < 4 THEN '2-4'
-				WHEN match_score < 6 THEN '4-6'
-				WHEN match_score < 7 THEN '6-7'
-				WHEN match_score < 8 THEN '7-8'
-				WHEN match_score < 9 THEN '8-9'
-				ELSE '9-10'
-			END AS bucket,
-			COUNT(*)
-		FROM jobs
-		WHERE match_score IS NOT NULL
-		GROUP BY bucket
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("scoring buckets: %w", err)
+func summarizeJobs(jobs []JobDTO) *StatsDTO {
+	stats := &StatsDTO{TotalJobs: len(jobs), TopCompanies: []CompanyDTO{}}
+	for _, label := range []string{"0-2", "2-4", "4-6", "6-7", "7-8", "8-9", "9-10"} {
+		stats.ScoreBuckets = append(stats.ScoreBuckets, ScoreBucket{Range: label})
 	}
-	defer rows.Close()
-
-	counts := make(map[string]int)
-	for rows.Next() {
-		var bucket string
-		var count int
-		if err := rows.Scan(&bucket, &count); err != nil {
-			return nil, err
+	companies := make(map[string]CompanyDTO)
+	scored := 0
+	for _, j := range jobs {
+		if j.MatchScore == nil {
+			continue
 		}
-		counts[bucket] = count
-	}
-
-	// Fixed order so the chart bars always appear left-to-right correctly.
-	order := []string{"0-2", "2-4", "4-6", "6-7", "7-8", "8-9", "9-10"}
-	result := make([]ScoreBucket, len(order))
-	for i, r := range order {
-		result[i] = ScoreBucket{Range: r, Count: counts[r]}
-	}
-	return result, rows.Err()
-}
-
-func (r *Repository) topCompanies(ctx context.Context) ([]CompanyDTO, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT company, COUNT(*), ROUND(AVG(match_score)::numeric, 2)::float8
-		FROM jobs
-		WHERE match_score IS NOT NULL
-		  AND ai_action IN ('apply', 'watch')
-		GROUP BY company
-		ORDER BY COUNT(*) DESC, AVG(match_score) DESC
-		LIMIT 8
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("top companies: %w", err)
-	}
-	defer rows.Close()
-
-	companies := make([]CompanyDTO, 0)
-	for rows.Next() {
-		var c CompanyDTO
-		if err := rows.Scan(&c.Company, &c.JobCount, &c.AvgScore); err != nil {
-			return nil, err
+		score := *j.MatchScore
+		scored++
+		stats.AvgScore += score
+		stats.TopScore = max(stats.TopScore, score)
+		bucket := 0
+		for _, edge := range []float64{2, 4, 6, 7, 8, 9} {
+			if score < edge {
+				break
+			}
+			bucket++
 		}
-		companies = append(companies, c)
+		stats.ScoreBuckets[bucket].Count++
+		if j.AIAction == nil {
+			continue
+		}
+		switch *j.AIAction {
+		case "apply":
+			stats.ApplyCount++
+		case "watch":
+			stats.WatchCount++
+		case "skip":
+			stats.SkipCount++
+			continue
+		default:
+			continue
+		}
+		c := companies[j.Company]
+		c.Company = j.Company
+		c.JobCount++
+		c.AvgScore += score
+		companies[j.Company] = c
 	}
-	return companies, rows.Err()
+	if scored > 0 {
+		stats.AvgScore /= float64(scored)
+	}
+	for _, c := range companies {
+		c.AvgScore = math.Round(c.AvgScore*100/float64(c.JobCount)) / 100
+		stats.TopCompanies = append(stats.TopCompanies, c)
+	}
+	sort.Slice(stats.TopCompanies, func(i, k int) bool {
+		a, b := stats.TopCompanies[i], stats.TopCompanies[k]
+		if a.JobCount != b.JobCount {
+			return a.JobCount > b.JobCount
+		}
+		if a.AvgScore != b.AvgScore {
+			return a.AvgScore > b.AvgScore
+		}
+		return a.Company < b.Company
+	})
+	stats.TopCompanies = stats.TopCompanies[:min(8, len(stats.TopCompanies))]
+	return stats
 }
 
 // DeleteJob deletes a single job by id. Kayıt yoksa ErrNotFound döner.
@@ -448,9 +429,14 @@ func (r *Repository) DeleteJob(ctx context.Context, id string) error {
 	return nil
 }
 
-// ClearAllJobs truncates the jobs table.
+// Sadece takibe alınmamış, işlem görmemiş yeni ilanları temizle.
+const clearUntrackedSQL = `DELETE FROM jobs WHERE status='new' AND source <> 'manual'
+ AND applied_at IS NULL AND follow_up_at IS NULL AND BTRIM(notes)='' AND skip_reason=''
+ AND outreach_status='none' AND cover_letter IS NULL AND tailored_cv IS NULL
+ AND interview_prep IS NULL AND cold_outreach IS NULL`
+
 func (r *Repository) ClearAllJobs(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `TRUNCATE TABLE jobs`)
+	_, err := r.pool.Exec(ctx, clearUntrackedSQL)
 	return err
 }
 

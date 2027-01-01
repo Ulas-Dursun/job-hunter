@@ -13,7 +13,7 @@ func TestSourceStatusOnlyShowsSafeAttemptFields(t *testing.T) {
 	dir := t.TempDir()
 	read := func() []sourceAttempt {
 		w := httptest.NewRecorder()
-		sourceStatusHandler(dir)(w, httptest.NewRequest("GET", "/api/source-status", nil))
+		sourceStatusHandler(dir, func() []string { return nil })(w, httptest.NewRequest("GET", "/api/source-status", nil))
 		var output struct {
 			Sources []sourceAttempt `json:"sources"`
 		}

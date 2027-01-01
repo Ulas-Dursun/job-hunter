@@ -159,6 +159,8 @@ func TestSamePostingRevision(t *testing.T) {
 	}{
 		{"Go + Python", "  go +   PYTHON\n", true},
 		{"Go", "  ", true},
+		{"**RoboService**\n- C\\+\\+\n• C#", "RoboService C++ C#", true},
+		{"**RoboService**\n- C++", "RoboService C#", false},
 		{"", "Go", false},
 		{"C++", "C#", false},
 		{"Java\n...\nVisa available", "Java\n...\nNo sponsorship", false},

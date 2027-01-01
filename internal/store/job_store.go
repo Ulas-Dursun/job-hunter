@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -108,6 +109,7 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 		ON CONFLICT (source, external_id)
 		DO UPDATE SET
 			url = EXCLUDED.url,
+			availability = 'unknown', checked_at = NULL, last_seen_at = NOW(),
 			title = EXCLUDED.title,
 			location = COALESCE(NULLIF(EXCLUDED.location, ''), jobs.location),
 			description = CASE WHEN BTRIM(EXCLUDED.description) <> '' THEN EXCLUDED.description ELSE jobs.description END,
@@ -122,7 +124,7 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 			role_family     = EXCLUDED.role_family,
 			score_breakdown = EXCLUDED.score_breakdown,
 			updated_at      = NOW()
-		WHERE jobs.match_score IS NULL OR (
+		WHERE jobs.availability <> 'closed' AND jobs.skip_reason <> 'closed' AND (jobs.match_score IS NULL OR (
 			EXCLUDED.match_score IS NOT NULL
 			AND LOWER(BTRIM(jobs.company)) = LOWER(BTRIM(EXCLUDED.company))
 			AND BTRIM(EXCLUDED.description) <> ''
@@ -133,7 +135,7 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 				OR (EXCLUDED.location <> '' AND LOWER(jobs.location) IS DISTINCT FROM LOWER(EXCLUDED.location))
 			)
 			AND ($18::timestamptz IS NULL OR $18::timestamptz >= jobs.updated_at)
-		)
+		))
 	`,
 		truncateRunes(rec.Source, 50),
 		truncateRunes(rec.ExternalID, 255),
@@ -161,7 +163,8 @@ func (s *JobStore) Upsert(ctx context.Context, rec JobRecord) error {
 func (s *JobStore) GetNotifiedAt(ctx context.Context, source, externalID string) (*time.Time, error) {
 	var notifiedAt *time.Time
 	err := s.pool.QueryRow(ctx,
-		`SELECT notified_at FROM jobs WHERE source = $1 AND external_id = $2`,
+		`SELECT notified_at FROM jobs WHERE source = $1 AND external_id = $2
+          AND status = 'new' AND availability <> 'closed' AND ai_action = 'apply'`,
 		truncateRunes(source, 50), truncateRunes(externalID, 255),
 	).Scan(&notifiedAt)
 	if err != nil {
@@ -313,10 +316,20 @@ func (s *JobStore) BuildPreferenceSummary(ctx context.Context) (string, error) {
 }
 
 // Kırpılmış metni tek başına eşleşme kanıtı olarak kullanma.
+// Scraper'ın kaldırdığı biçim işaretlerini eski tam metinlerde de eşleştir.
+var (
+	escapedMarkdown = regexp.MustCompile(`\\([.+#*()\-])`)
+	markdownList    = regexp.MustCompile(`(?m)^[ \t]*[-*•][ \t]+`)
+	markdownBold    = regexp.MustCompile(`\*\*([^\n*]+)\*\*`)
+)
+
 func normalizedDescription(description string) string {
 	if strings.Contains(description, "\n...\n") {
 		return ""
 	}
+	description = escapedMarkdown.ReplaceAllString(description, "$1")
+	description = markdownList.ReplaceAllString(description, "")
+	description = markdownBold.ReplaceAllString(description, "$1")
 	return strings.ToLower(strings.Join(strings.Fields(description), " "))
 }
 
@@ -358,13 +371,14 @@ func samePostingRevision(old, next JobRecord) bool {
 // AlreadyScored aynı kaynakta yalnız değişmeyen kayıtları atlar.
 func (s *JobStore) AlreadyScored(ctx context.Context, next JobRecord) (bool, error) {
 	var old JobRecord
+	var closed bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT company, title, COALESCE(location, ''), COALESCE(description, ''), COALESCE(content_hash, '')
-		FROM jobs WHERE source = $1 AND external_id = $2 AND match_score IS NOT NULL
+		SELECT company, title, COALESCE(location, ''), COALESCE(description, ''), COALESCE(content_hash, ''), availability='closed' OR skip_reason='closed'
+		FROM jobs WHERE source = $1 AND external_id = $2 AND (match_score IS NOT NULL OR availability='closed' OR skip_reason='closed')
 	`, truncateRunes(next.Source, 50), truncateRunes(next.ExternalID, 255)).
-		Scan(&old.Company, &old.Title, &old.Location, &old.Description, &old.ContentHash)
+		Scan(&old.Company, &old.Title, &old.Location, &old.Description, &old.ContentHash, &closed)
 	if err == nil {
-		return samePostingRevision(old, next), nil
+		return closed || samePostingRevision(old, next), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err

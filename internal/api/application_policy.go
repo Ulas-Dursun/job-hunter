@@ -3,6 +3,7 @@ package api
 import (
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
@@ -20,6 +21,7 @@ func reviewJob(j *JobDTO) {
 		j.MatchScore = &score.MatchScore
 		j.RedFlags = score.RedFlags
 	}
+	reviewAvailability(j, time.Now())
 	if bansGeneratedText(j.Description) {
 		j.OwnWords = true
 		j.RedFlags = append([]string{"İşveren başvuruyu kendi ifadelerinle yazmanı şart koşuyor."}, j.RedFlags...)

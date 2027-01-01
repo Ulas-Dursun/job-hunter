@@ -233,8 +233,7 @@ func TestRepository_EscapeLikePatternAndSQLClauses(t *testing.T) {
 	listDefaultQ, _ := buildListJobsQuery(JobFilter{Limit: 50})
 	listDateQ, _ := buildListJobsQuery(JobFilter{Sort: "date", Limit: 50})
 	listFreshQ, _ := buildListJobsQuery(JobFilter{Sort: "fresh_score", MaxAgeHours: 24, Limit: 50})
-	countQ, _ := buildCountJobsQuery(JobFilter{})
-	for _, q := range []string{listDefaultQ, listDateQ, listFreshQ, countQ} {
+	for _, q := range []string{listDefaultQ, listDateQ, listFreshQ} {
 		if !strings.Contains(q, `ESCAPE '\'`) {
 			t.Errorf("expected ILIKE ESCAPE clause in query: %s", q)
 		}

@@ -37,6 +37,8 @@ func (d *EveningDigest) Send(ctx context.Context) bool {
 		WHERE match_score >= 6.8
 		  AND notified_at IS NULL
 		  AND status = 'new'
+		  AND COALESCE(availability, 'unknown') <> 'closed'
+		  AND COALESCE(skip_reason, '') = ''
 		  AND scraped_at >= NOW() - INTERVAL '24 hours'
 		ORDER BY match_score DESC, scraped_at DESC
 		LIMIT 5
@@ -103,13 +105,11 @@ func (d *EveningDigest) Send(ctx context.Context) bool {
 	// SendRaw başarılı olduktan sonra shutdown sırasında ctx iptal edilse bile notified_at kaydını tamamla.
 	markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer markCancel()
-	for _, id := range ids {
-		tag, err := d.pool.Exec(markCtx, `UPDATE jobs SET notified_at = NOW() WHERE id = $1::uuid`, id)
-		if err != nil {
-			slog.Error("evening digest mark notified failed", "job_id", id, "error", err)
-		} else if tag.RowsAffected() == 0 {
-			slog.Warn("evening digest mark notified affected 0 rows", "job_id", id)
-		}
+	tag, err := d.pool.Exec(markCtx, `UPDATE jobs SET notified_at = NOW() WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		slog.Error("evening digest mark notified failed", "count", len(ids), "error", err)
+	} else if tag.RowsAffected() < int64(len(ids)) {
+		slog.Warn("evening digest mark notified affected fewer rows than expected", "expected", len(ids), "affected", tag.RowsAffected())
 	}
 	slog.Info("evening digest sent", "count", len(items))
 	return true

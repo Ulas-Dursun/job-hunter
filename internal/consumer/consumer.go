@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,6 +23,8 @@ const (
 // Consumer, jobs:raw stream'ini okur, cheap filter uygular,
 // geçen ilanları jobs:filtered stream'ine yazar.
 type Consumer struct {
+	sampleMu      sync.Mutex
+	samples       []string
 	client        *redis.Client
 	filter        *filter.CheapFilter
 	metrics       *metrics.Metrics
@@ -48,6 +51,32 @@ func New(
 		minErrBackoff: defaultMinErrBackoff,
 		maxErrBackoff: defaultMaxErrBackoff,
 	}
+}
+
+// Serbest metin, profil anahtar kelimesi veya şirket bilgisi tutulmaz.
+func (c *Consumer) recordRejection(source, reason string) {
+	switch source {
+	case "greenhouse", "lever", "smartrecruiters", "ashby", "indeed", "linkedin", "eurocontrol", "arbeitnow", "techcareer", "coderspace", "kariyer_net":
+	default:
+		source = "Diğer"
+	}
+	code, _, _ := strings.Cut(reason, ":")
+	label := map[string]string{"empty_company": "Şirket eksik", "non_tech_role": "Teknik olmayan rol", "title_blacklist": "Başlık filtresi", "desc_stack": "Teknoloji şartı", "language_barrier": "Dil şartı", "non_english_posting": "İlan dili", "exp_req_years": "Deneyim şartı", "education_barrier": "Eğitim şartı", "hedef dışı remote bölge": "Bölge"}[code]
+	if label == "" {
+		label = "Diğer"
+	}
+	c.sampleMu.Lock()
+	defer c.sampleMu.Unlock()
+	c.samples = append([]string{source + " · " + label}, c.samples...)
+	if len(c.samples) > 5 {
+		c.samples = c.samples[:5]
+	}
+}
+
+func (c *Consumer) RecentRejections() []string {
+	c.sampleMu.Lock()
+	defer c.sampleMu.Unlock()
+	return append([]string{}, c.samples...)
 }
 
 func (c *Consumer) nextErrorBackoff() time.Duration {
@@ -204,11 +233,7 @@ func (c *Consumer) processMessage(ctx context.Context, msg redis.XMessage) bool 
 	result := c.filter.Check(title, company, description, source, location)
 
 	if result.Rejected {
-		slog.Debug("cheap filter rejected",
-			"title", title,
-			"company", company,
-			"reason", result.Reason,
-		)
+		c.recordRejection(source, result.Reason)
 		if c.metrics != nil {
 			c.metrics.JobsCheapFiltered.Inc()
 		}

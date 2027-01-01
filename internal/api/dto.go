@@ -7,6 +7,13 @@ import (
 )
 
 type JobDTO struct {
+	Availability      string                   `json:"availability"`
+	CheckedAt         *time.Time               `json:"checked_at,omitempty"`
+	LastSeenAt        *time.Time               `json:"last_seen_at,omitempty"`
+	Deadline          string                   `json:"deadline,omitempty"`
+	Eligibility       string                   `json:"eligibility"`
+	EligibilityReason string                   `json:"eligibility_reason,omitempty"`
+	SkipReason        string                   `json:"skip_reason,omitempty"`
 	OwnWords          bool                     `json:"own_words,omitempty"`
 	ID                string                   `json:"id"`
 	Source            string                   `json:"source"`
@@ -104,6 +111,8 @@ type TailorResponseDTO struct {
 
 // InterviewPrepResponseDTO represents the response for generating AI Interview Prep Kit.
 type InterviewPrepResponseDTO struct {
+	InputVersion        string                    `json:"input_version,omitempty"`
+	Warnings            []string                  `json:"warnings,omitempty"`
 	JobID               string                    `json:"job_id"`
 	RoleFocusSummary    string                    `json:"role_focus_summary"`
 	TechnicalQuestions  []analyzer.TechnicalQA    `json:"technical_questions"`

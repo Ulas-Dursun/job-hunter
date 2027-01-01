@@ -41,6 +41,7 @@ type Handlers struct {
 	tailor           *analyzer.TailorService
 	market           marketSkillsAnalyzer
 	pingFn           func(context.Context) error
+	getJobFn         func(context.Context, string) (*JobDTO, error)
 	listJobsFn       func(context.Context, JobFilter) ([]JobDTO, int, error)
 	updateTrackingFn func(context.Context, string, TrackingUpdate) (*JobDTO, error)
 
@@ -56,6 +57,7 @@ func NewHandlers(repo *Repository, tailor *analyzer.TailorService, marketAnalyze
 	}
 	if repo != nil {
 		h.pingFn = repo.Ping
+		h.getJobFn = repo.GetJob
 		h.listJobsFn = repo.ListJobs
 		h.updateTrackingFn = repo.UpdateTracking
 	}
@@ -292,7 +294,7 @@ func (h *Handlers) DeleteJob(w http.ResponseWriter, r *http.Request) {
 // özel header cross-origin isteklerde CORS preflight zorunlu kılar).
 func (h *Handlers) ClearJobs(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Confirm") != "true" {
-		writeError(w, http.StatusBadRequest, errBadRequest("confirmation required: send header X-Confirm: true to delete all jobs"))
+		writeError(w, http.StatusBadRequest, errBadRequest("confirmation required: send header X-Confirm: true to remove untracked listings"))
 		return
 	}
 
@@ -301,7 +303,7 @@ func (h *Handlers) ClearJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slog.Info("all jobs cleared from db")
+	slog.Info("untracked jobs cleared")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -309,6 +311,10 @@ func (h *Handlers) ClearJobs(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 	id, ok := jobID(w, r)
 	if !ok {
+		return
+	}
+	if h.tailor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "tailor service is not configured"})
 		return
 	}
 
@@ -336,12 +342,6 @@ func (h *Handlers) TailorJob(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, cached)
 			return
 		}
-	}
-
-	// 3. Generate tailored assets via Gemini
-	if h.tailor == nil {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("tailor service is not configured"))
-		return
 	}
 
 	// Aynı ilan için eşzamanlı (çift tıklama) LLM çağrısını engelle — kota/maliyet koruması.
@@ -401,30 +401,31 @@ func (h *Handlers) InterviewPrepJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.tailor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "tailor service is not configured"})
+		return
+	}
 
 	forceRefresh := r.URL.Query().Get("refresh") == "true"
 
-	// 1. Check cache first if not explicitly force-refreshed
-	if !forceRefresh {
-		cached, err := h.repo.GetInterviewPrep(r.Context(), id)
-		if err == nil && cached != nil {
-			slog.Info("returning cached interview prep", "id", id)
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-	}
-
-	// 2. Fetch Job details from DB
 	job, err := h.repo.GetJob(r.Context(), id)
 	if err != nil {
 		writeRepoError(w, err)
 		return
 	}
-
-	// 3. Generate interview prep kit via Gemini
-	if h.tailor == nil {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("tailor service is not configured"))
-		return
+	version := h.tailor.AssetVersion(job.Title, job.Company, job.Location, job.Description)
+	if !forceRefresh {
+		cached, err := h.repo.GetInterviewPrep(r.Context(), id)
+		if err != nil {
+			writeRepoError(w, err)
+			return
+		}
+		if cached != nil {
+			checkCacheVersion(&cached.Warnings, cached.InputVersion, version)
+			cached.InputVersion = ""
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
 	}
 
 	release, acquired := h.acquire("prep:" + id)
@@ -453,11 +454,15 @@ func (h *Handlers) InterviewPrepJob(w http.ResponseWriter, r *http.Request) {
 	// 4. Save to DB cache (detached context: modal kapansa da ödenmiş LLM çıktısı kaybolmaz)
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), cacheSaveTimeout)
 	defer saveCancel()
-	if err := h.repo.SaveInterviewPrep(saveCtx, id, prep); err != nil {
+	if err := h.repo.SaveInterviewPrep(saveCtx, id, struct {
+		*analyzer.InterviewPrepAssets
+		InputVersion string `json:"input_version"`
+	}{prep, version}); err != nil {
 		slog.Warn("failed to cache interview prep in db", "id", id, "error", err)
 	}
 
 	res := InterviewPrepResponseDTO{
+		Warnings:            prep.Warnings,
 		JobID:               id,
 		RoleFocusSummary:    prep.RoleFocusSummary,
 		TechnicalQuestions:  prep.TechnicalQuestions,
@@ -474,6 +479,10 @@ func (h *Handlers) InterviewPrepJob(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 	id, ok := jobID(w, r)
 	if !ok {
+		return
+	}
+	if h.tailor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "tailor service is not configured"})
 		return
 	}
 
@@ -501,12 +510,6 @@ func (h *Handlers) ColdOutreachJob(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, cached)
 			return
 		}
-	}
-
-	// 3. Generate cold outreach via LLM
-	if h.tailor == nil {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("tailor service is not configured"))
-		return
 	}
 
 	release, acquired := h.acquire("outreach:" + id)

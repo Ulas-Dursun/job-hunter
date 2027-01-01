@@ -2,11 +2,18 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/ulasdursun/job-hunter/internal/analyzer"
@@ -30,11 +37,92 @@ const maxFailedCycleRetries = 2
 // retryCountKeyPrefix, geçici hata döngü sayacının Redis anahtar önekidir.
 const retryCountKeyPrefix = "job:retry_count:"
 
+type jobScorer interface {
+	Analyze(context.Context, string, string, string, string) (*analyzer.ScoreResult, error)
+}
+
+type jobRepository interface {
+	AlreadyScored(context.Context, store.JobRecord) (bool, error)
+	HasLowScoreTwin(context.Context, store.JobRecord) (bool, error)
+	Upsert(context.Context, store.JobRecord) error
+	GetNotifiedAt(context.Context, string, string) (*time.Time, error)
+	MarkNotified(context.Context, string, string) error
+}
+
+// isTransientDBError veritabanı hatasının geçici (yeniden denenebilir) olup olmadığını sınıflandırır.
+// Kalıcı SQL hataları (22xxx, 23xxx, 42xxx vb.) ve context.Canceled false döner.
+func isTransientDBError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		code := pgErr.Code
+		if strings.HasPrefix(code, "08") || strings.HasPrefix(code, "53") {
+			return true
+		}
+		switch code {
+		case "40001", "40P01", "57P01", "57P02", "57P03":
+			return true
+		}
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "closed network connection")
+}
+
+// Yalnızca geçici DB hatalarında işlemi tekrarla. Model çağrısı bu döngünün dışında kalır.
+func retryDB(ctx context.Context, op func() error) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := op()
+		if err == nil || err == store.ErrRevisionSkipped || !isTransientDBError(err) || attempt >= maxDBRetries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		}
+	}
+}
+
+func (p *JobProcessor) dbFailure(ctx context.Context, msg redis.XMessage, stage string, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	p.clearAttempts(msg.ID)
+	transient := isTransientDBError(err)
+	if transient {
+		slog.Error("db retries exhausted", "stage", stage, "id", msg.ID, "attempts", maxDBRetries, "transient", true, "error", err)
+	} else {
+		slog.Error("permanent db failure, skipping retries", "stage", stage, "id", msg.ID, "transient", false, "error", err)
+	}
+	return p.ToFailed(ctx, msg, transient)
+}
+
 // JobProcessor coordinates filtering, AI scoring, database persistence, and notifications for a job message.
 type JobProcessor struct {
 	client        *redis.Client
-	analyzer      *analyzer.GeminiAnalyzer
-	jobStore      *store.JobStore
+	analyzer      jobScorer
+	jobStore      jobRepository
 	metrics       *metrics.Metrics
 	cfg           *config.RedisConfig
 	scoring       *config.ScoringConfig
@@ -107,6 +195,10 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	}
 
 	// ── Ön filtre (kuyrukta bekleyen eski ilanlar için) ───────────────────────
+	if filter.DeadlinePassed(description, time.Now()) {
+		p.clearAttempts(msg.ID)
+		return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	}
 	if p.preFilter != nil {
 		if fr := p.preFilter.Check(title, company, description, source, location); fr.Rejected {
 			slog.Debug("worker prefilter rejected", "title", title, "reason", fr.Reason)
@@ -131,28 +223,25 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 	}
 
 	// Aynı ilan DB'de zaten puanlandıysa LLM kotası harcama.
-	if p.jobStore != nil {
-		exists, err := p.jobStore.AlreadyScored(ctx, rec)
-		if err != nil {
-			slog.Warn("db already-scored check failed",
-				"source", source, "external_id", externalID, "title", title, "error", err)
-		} else if exists {
-			slog.Debug("worker skipped already-scored job in db", "title", title, "company", company)
-			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	var exists, twin bool
+	err := retryDB(ctx, func() error {
+		var err error
+		exists, err = p.jobStore.AlreadyScored(ctx, rec)
+		if err != nil || exists {
+			return err
 		}
-
-		// Aynı içerikli düşük puanlı ilanı tekrar değerlendirme.
-		twin, err := p.jobStore.HasLowScoreTwin(ctx, rec)
-		if err != nil {
-			slog.Warn("db low-score twin check failed",
-				"company", company, "title", title, "location", location, "error", err)
-		} else if twin {
-			slog.Debug("worker skipped low-score twin", "title", title, "company", company, "location", location)
-			if p.metrics != nil {
-				p.metrics.JobsCheapFiltered.Inc()
-			}
-			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+		twin, err = p.jobStore.HasLowScoreTwin(ctx, rec)
+		return err
+	})
+	if err != nil {
+		return p.dbFailure(ctx, msg, "dedup", err)
+	}
+	if exists || twin {
+		p.clearAttempts(msg.ID)
+		if twin && p.metrics != nil {
+			p.metrics.JobsCheapFiltered.Inc()
 		}
+		return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 	}
 
 	// ── Gemini analizi ────────────────────────────────────────────────────────
@@ -219,26 +308,12 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 
 	// ── PostgreSQL'e yaz ──────────────────────────────────────────────────────
 	rec.Score = result
-	if err := p.jobStore.Upsert(ctx, rec); err != nil {
+	if err := retryDB(ctx, func() error { return p.jobStore.Upsert(ctx, rec) }); err != nil {
 		if err == store.ErrRevisionSkipped {
-			p.clearAttempts(msg.ID)
 			return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
 		}
-		slog.Error("db upsert failed", "title", title, "error", err)
-
-		attempts := p.bumpAttempts(msg.ID)
-		if attempts >= maxDBRetries {
-			slog.Error("db upsert retries exhausted, moving to failed stream", "id", msg.ID, "attempts", attempts)
-			p.clearAttempts(msg.ID)
-			return p.ToFailed(ctx, msg, true)
-		}
-		select {
-		case <-time.After(time.Duration(attempts) * 2 * time.Second):
-		case <-ctx.Done():
-		}
-		return false
+		return p.dbFailure(ctx, msg, "upsert", err)
 	}
-	p.clearAttempts(msg.ID)
 
 	// ── Telegram bildirimi ────────────────────────────────────────────────────
 	threshold := p.scoring.TelegramThresholdPrimary
@@ -246,16 +321,18 @@ func (p *JobProcessor) Process(ctx context.Context, msg redis.XMessage, workerID
 		threshold = p.scoring.TelegramThresholdSecondary
 	}
 
-	alreadyNotified := false
+	if !p.notifyEnabled || result.Action != "apply" || result.MatchScore < threshold || filter.DeadlinePassed(description, time.Now()) {
+		return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	}
 	notifiedAt, err := p.jobStore.GetNotifiedAt(ctx, source, externalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Kayıt kapanmış, silinmiş veya takibe alınmış olabilir.
+		return p.Ack(ctx, p.cfg.StreamFiltered, msg.ID)
+	}
 	if err != nil {
 		slog.Warn("db get notified_at failed",
 			"source", source, "external_id", externalID, "error", err)
-	} else if notifiedAt != nil {
-		alreadyNotified = true
-	}
-
-	if p.notifyEnabled && !alreadyNotified && result.Action == "apply" && result.MatchScore >= threshold {
+	} else if notifiedAt == nil {
 		if err := p.notifier.Notify(ctx, title, company, location, url, source, result); err != nil {
 			slog.Warn("telegram notification failed", "error", err)
 			if p.metrics != nil {

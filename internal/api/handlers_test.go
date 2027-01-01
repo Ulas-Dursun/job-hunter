@@ -170,9 +170,9 @@ func TestGetMarketSkillsEndpoint(t *testing.T) {
 func TestListJobsFreshnessParamsAndSQLBuilder(t *testing.T) {
 	t.Run("handler clamps max_age_hours and validates sort", func(t *testing.T) {
 		cases := []struct {
-			query       string
-			wantSort    string
-			wantMaxAge  int
+			query      string
+			wantSort   string
+			wantMaxAge int
 		}{
 			{"", "score", 0},
 			{"?sort=date&max_age_hours=24", "date", 24},
@@ -205,38 +205,43 @@ func TestListJobsFreshnessParamsAndSQLBuilder(t *testing.T) {
 		}
 	})
 
-	t.Run("SQL builder for sort modes and max_age_hours", func(t *testing.T) {
-		qDefault, argsDefault := buildListJobsQuery(JobFilter{Sort: "score", Limit: 50, Offset: 0})
-		if !strings.Contains(qDefault, "ORDER BY match_score DESC NULLS LAST, COALESCE(posted_at, scraped_at) DESC") {
-			t.Fatalf("unexpected default ORDER BY: %s", qDefault)
+	t.Run("review before sorting, filtering and pagination", func(t *testing.T) {
+		q, args := buildListJobsQuery(JobFilter{MaxAgeHours: 48, Limit: 2, Offset: 1})
+		if !strings.Contains(q, "COALESCE(posted_at, scraped_at) >= NOW() - make_interval(hours => $4)") || len(args) != 4 || args[3] != 48 {
+			t.Fatal(q, args)
 		}
-		if strings.Contains(qDefault, "make_interval") {
-			t.Fatalf("unexpected make_interval when MaxAgeHours=0: %s", qDefault)
+		for _, stale := range []string{"LIMIT", "OFFSET", "ai_action =", "match_score >="} {
+			if strings.Contains(q, stale) {
+				t.Fatal(q)
+			}
 		}
-		if !strings.Contains(qDefault, "LIMIT $6::int OFFSET $7::int") || len(argsDefault) != 7 {
-			t.Fatalf("unexpected LIMIT/OFFSET or args len (%d): %s", len(argsDefault), qDefault)
+		now := time.Now()
+		high, mid := 9.0, 8.5
+		old := JobDTO{ID: "a", EffectivePostedAt: now.Add(-96 * time.Hour), MatchScore: &high, Title: "Engineer", Status: "new"}
+		recent := JobDTO{ID: "b", EffectivePostedAt: now, MatchScore: &mid, Title: "Engineer", Status: "new"}
+		blocked := old
+		blocked.ID = "c"
+		blocked.Title = "Senior Software Engineer"
+		manual := JobDTO{ID: "d", Source: "manual", EffectivePostedAt: now}
+		jobs := []JobDTO{old, recent, blocked, manual}
+		for i := range jobs {
+			reviewJob(&jobs[i])
 		}
-
-		qDate, _ := buildListJobsQuery(JobFilter{Sort: "date", Limit: 20})
-		if !strings.Contains(qDate, "ORDER BY COALESCE(posted_at, scraped_at) DESC, match_score DESC NULLS LAST") {
-			t.Fatalf("unexpected date ORDER BY: %s", qDate)
+		for _, tc := range []struct {
+			sort   string
+			offset int
+			want   string
+		}{
+			{"score", 0, "a"}, {"date", 0, "b"}, {"fresh_score", 0, "b"}, {"score", 2, "c"}, {"score", 3, "d"},
+		} {
+			page := pageJobs(jobs, JobFilter{Sort: tc.sort, Offset: tc.offset, Limit: 1}, now)
+			if len(page) != 1 || page[0].ID != tc.want {
+				t.Fatal(tc, page)
+			}
 		}
-
-		qFresh, argsFresh := buildListJobsQuery(JobFilter{Sort: "fresh_score", MaxAgeHours: 48, Limit: 25, Offset: 5})
-		wantFreshOrder := "ORDER BY (COALESCE(match_score, 0) + CASE WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '24 hours' THEN 0.8 WHEN COALESCE(posted_at, scraped_at) >= NOW() - INTERVAL '72 hours' THEN 0.4 ELSE 0 END) DESC, COALESCE(posted_at, scraped_at) DESC"
-		if !strings.Contains(qFresh, wantFreshOrder) {
-			t.Fatalf("unexpected fresh_score ORDER BY: %s", qFresh)
-		}
-		if !strings.Contains(qFresh, "COALESCE(posted_at, scraped_at) >= NOW() - make_interval(hours => $6)") {
-			t.Fatalf("expected make_interval filter in query: %s", qFresh)
-		}
-		if !strings.Contains(qFresh, "LIMIT $7::int OFFSET $8::int") || len(argsFresh) != 8 || argsFresh[5] != 48 || argsFresh[6] != 25 || argsFresh[7] != 5 {
-			t.Fatalf("unexpected args (%v) or LIMIT/OFFSET in query: %s", argsFresh, qFresh)
-		}
-
-		qCount, argsCount := buildCountJobsQuery(JobFilter{MaxAgeHours: 48})
-		if !strings.Contains(qCount, "COALESCE(posted_at, scraped_at) >= NOW() - make_interval(hours => $6)") || len(argsCount) != 6 || argsCount[5] != 48 {
-			t.Fatalf("unexpected count query (%v): %s", argsCount, qCount)
+		stats := summarizeJobs(jobs)
+		if stats.TotalJobs != 4 || stats.ApplyCount != 2 || stats.SkipCount != 1 || stats.AvgScore != 7 || stats.ScoreBuckets[1].Count != 1 {
+			t.Fatalf("%+v", stats)
 		}
 	})
 
@@ -476,4 +481,46 @@ func TestBuildUpdateTrackingQuery(t *testing.T) {
 	if len(argsClear) != 2 {
 		t.Fatalf("expected 2 args, got %d", len(argsClear))
 	}
+}
+
+func TestTailorEndpointsNilServiceReturns503(t *testing.T) {
+	const validID = "123e4567-e89b-12d3-a456-426614174000"
+	h := NewHandlers(nil, nil, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/jobs/{id}/tailor", h.TailorJob)
+	mux.HandleFunc("POST /api/jobs/{id}/interview-prep", h.InterviewPrepJob)
+	mux.HandleFunc("POST /api/jobs/{id}/outreach", h.ColdOutreachJob)
+	mux.Handle("GET /api/source-status", sourceStatusHandler(t.TempDir(), nil))
+
+	for _, path := range []string{
+		"/api/jobs/" + validID + "/tailor",
+		"/api/jobs/" + validID + "/interview-prep",
+		"/api/jobs/" + validID + "/outreach",
+	} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("got %d, want 503 (body: %s)", rec.Code, rec.Body.String())
+			}
+			var resp ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("invalid JSON response: %v (%s)", err, rec.Body.String())
+			}
+			if resp.Error != "tailor service is not configured" {
+				t.Fatalf("unexpected error message: %q", resp.Error)
+			}
+		})
+	}
+
+	t.Run("source-status with nil recentRejections does not panic", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/source-status", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d, want 200", rec.Code)
+		}
+	})
 }
